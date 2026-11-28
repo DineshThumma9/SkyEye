@@ -1,0 +1,39 @@
+# Project docs
+docs/
+
+# Project data & media
+backend/dataset/
+backend/data/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+*.egg-info/
+
+# Frontend / Node
+node_modules/
+.next/
+out/
+.vite/
+coverage/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
