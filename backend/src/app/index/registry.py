@@ -8,9 +8,11 @@ from pathlib import Path
 
 from .base import FrameIndex
 from .sqlite_index import DEFAULT_DB_PATH, SQLiteFrameIndex
+from .lancedb_index import LanceDBFrameIndex
 
 INDEX_BACKENDS: dict[str, type[FrameIndex]] = {
     SQLiteFrameIndex.name: SQLiteFrameIndex,
+    LanceDBFrameIndex.name: LanceDBFrameIndex,
 }
 
 _CACHE: dict[tuple[str, str], FrameIndex] = {}

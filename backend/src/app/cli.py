@@ -22,7 +22,13 @@ from .config import (
     FRAMES_DIR,
     settings,
 )
-from .index import available_embedders, available_index_backends, get_embedder, get_index
+from .index import (
+    available_embedders,
+    available_image_embedders,
+    available_index_backends,
+    get_embedder,
+    get_index,
+)
 from .service import caption_video
 from .vlm import ask_at, ask_image, ask_search
 
@@ -284,6 +290,7 @@ def status() -> None:
     cfg.add_row("[cyan]Ask backends:[/cyan]", ", ".join(ASK_BACKENDS))
     cfg.add_row("[cyan]Index backends:[/cyan]", ", ".join(available_index_backends()))
     cfg.add_row("[cyan]Embedders:[/cyan]", ", ".join(available_embedders()))
+    cfg.add_row("[cyan]Image embedders:[/cyan]", ", ".join(available_image_embedders()))
     console.print(Panel(cfg, title="Available Components", border_style="dim"))
 
 
@@ -307,7 +314,10 @@ def caption(
     min_gap: float = typer.Option(
         settings.default_min_gap_sec, help="Cooldown seconds between motion triggers"
     ),
-    no_embed: bool = typer.Option(False, "--no-embed", help="Skip embeddings"),
+    no_embed: bool = typer.Option(False, "--no-embed", help="Skip text embeddings"),
+    no_image_embed: bool = typer.Option(
+        False, "--no-image-embed", help="Skip image embeddings"
+    ),
 ) -> None:
     """Caption a video on interval OR motion, pair telemetry, and index."""
     target = resolve_video(video) if video else _pick_video()
@@ -320,6 +330,7 @@ def caption(
         motion_threshold=motion_threshold,
         min_gap_sec=min_gap,
         embed=not no_embed,
+        embed_image=not no_image_embed,
     )
 
 
@@ -373,6 +384,7 @@ def search(
     start: Optional[float] = typer.Option(None, help="Start seconds"),
     end: Optional[float] = typer.Option(None, help="End seconds"),
     zone: Optional[str] = typer.Option(None, help="Filter by telemetry zone"),
+    modality: str = typer.Option("text", help="Embedding modality: text or image"),
     top_k: int = typer.Option(5, help="Max results"),
 ) -> None:
     """Search indexed frames by semantics, object label, or time range."""
@@ -389,6 +401,7 @@ def search(
                 end_sec=end,
                 zone=zone,
                 object_label=object_label,
+                modality=modality,
             )
         _render_search_results(rows, f"Semantic Search: {query!r}")
     elif object_label:

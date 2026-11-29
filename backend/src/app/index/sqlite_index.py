@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -34,7 +35,18 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "telemetry": telemetry,
         "objects": objects,
         "embed_model": row["embed_model"],
+        "image_embed_model": row["image_embed_model"],
     }
+
+
+def _serialize_vec(vec: list[float] | None) -> tuple[bytes | None, int | None]:
+    if vec is None or len(vec) == 0:
+        return None, None
+    arr = np.asarray(vec, dtype=np.float32)
+    norm = float(np.linalg.norm(arr))
+    if norm > 0:
+        arr = arr / norm
+    return arr.tobytes(), int(arr.size)
 
 
 def _build_where(
@@ -43,7 +55,7 @@ def _build_where(
     end_sec: float | None = None,
     zone: str | None = None,
     object_label: str | None = None,
-    require_embedding: bool = False,
+    vector_col: str | None = None,
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -67,8 +79,8 @@ def _build_where(
         )
         like = f"%{object_label}%"
         params.extend([like, like])
-    if require_embedding:
-        clauses.append("f.embedding IS NOT NULL")
+    if vector_col:
+        clauses.append(f"f.{vector_col} IS NOT NULL")
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return where, params
@@ -117,6 +129,9 @@ class SQLiteFrameIndex(FrameIndex):
                     embedding BLOB,
                     embed_dim INTEGER,
                     embed_model TEXT,
+                    image_embedding BLOB,
+                    image_embed_dim INTEGER,
+                    image_embed_model TEXT,
                     UNIQUE(video, frame_index)
                 );
 
@@ -134,20 +149,49 @@ class SQLiteFrameIndex(FrameIndex):
 
                 CREATE INDEX IF NOT EXISTS idx_frame_objects_label
                     ON frame_objects(label);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS frames_fts USING fts5(
+                    frame_id UNINDEXED,
+                    caption,
+                    zone,
+                    objects_text
+                );
                 """
             )
+            existing = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(frames)").fetchall()
+            }
+            for col, col_type in (
+                ("image_embedding", "BLOB"),
+                ("image_embed_dim", "INTEGER"),
+                ("image_embed_model", "TEXT"),
+            ):
+                if col not in existing:
+                    self._conn.execute(
+                        f"ALTER TABLE frames ADD COLUMN {col} {col_type}"
+                    )
+
+            # Backfill FTS5 if upgrading an existing index.db
+            fts_count = self._conn.execute("SELECT COUNT(*) AS n FROM frames_fts").fetchone()["n"]
+            if fts_count == 0:
+                rows = self._conn.execute(
+                    "SELECT id, caption, zone, objects_json FROM frames"
+                ).fetchall()
+                for row in rows:
+                    objs = json.loads(row["objects_json"]) if row["objects_json"] else []
+                    obj_text = ", ".join(
+                        str(o.get("label", "")).strip() for o in objs if o.get("label")
+                    )
+                    self._conn.execute(
+                        "INSERT INTO frames_fts (frame_id, caption, zone, objects_text) VALUES (?, ?, ?, ?)",
+                        (row["id"], row["caption"], row["zone"] or "", obj_text),
+                    )
 
     def upsert_frame(self, record: FrameRecord) -> None:
         tel = record.telemetry or {}
-        emb_blob: bytes | None = None
-        emb_dim: int | None = None
-        if record.embedding is not None and len(record.embedding) > 0:
-            arr = np.asarray(record.embedding, dtype=np.float32)
-            norm = float(np.linalg.norm(arr))
-            if norm > 0:
-                arr = arr / norm
-            emb_blob = arr.tobytes()
-            emb_dim = int(arr.size)
+        emb_blob, emb_dim = _serialize_vec(record.embedding)
+        img_blob, img_dim = _serialize_vec(record.image_embedding)
 
         with self._lock, self._conn:
             self._conn.execute(
@@ -156,8 +200,9 @@ class SQLiteFrameIndex(FrameIndex):
                     video, frame_index, timestamp_sec, timestamp, frame_path,
                     caption, backend, model, task, trigger, motion_score,
                     lat, lon, altitude, zone, telemetry_json, objects_json,
-                    embedding, embed_dim, embed_model
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    embedding, embed_dim, embed_model,
+                    image_embedding, image_embed_dim, image_embed_model
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(video, frame_index) DO UPDATE SET
                     timestamp_sec = excluded.timestamp_sec,
                     timestamp = excluded.timestamp,
@@ -176,7 +221,10 @@ class SQLiteFrameIndex(FrameIndex):
                     objects_json = excluded.objects_json,
                     embedding = excluded.embedding,
                     embed_dim = excluded.embed_dim,
-                    embed_model = excluded.embed_model
+                    embed_model = excluded.embed_model,
+                    image_embedding = excluded.image_embedding,
+                    image_embed_dim = excluded.image_embed_dim,
+                    image_embed_model = excluded.image_embed_model
                 """,
                 (
                     record.video,
@@ -199,6 +247,9 @@ class SQLiteFrameIndex(FrameIndex):
                     emb_blob,
                     emb_dim,
                     record.embed_model,
+                    img_blob,
+                    img_dim,
+                    record.image_embed_model,
                 ),
             )
             frame_id = self._conn.execute(
@@ -208,13 +259,22 @@ class SQLiteFrameIndex(FrameIndex):
             self._conn.execute(
                 "DELETE FROM frame_objects WHERE frame_id = ?", (frame_id,)
             )
+            labels: list[str] = []
             for obj in record.objects:
                 label = str(obj.get("label", "")).strip()
                 if label:
+                    labels.append(label)
                     self._conn.execute(
                         "INSERT INTO frame_objects (frame_id, label, bbox_json) VALUES (?, ?, ?)",
                         (frame_id, label, json.dumps(obj.get("bbox"))),
                     )
+            self._conn.execute(
+                "DELETE FROM frames_fts WHERE frame_id = ?", (frame_id,)
+            )
+            self._conn.execute(
+                "INSERT INTO frames_fts (frame_id, caption, zone, objects_text) VALUES (?, ?, ?, ?)",
+                (frame_id, record.caption, tel.get("zone") or "", ", ".join(labels)),
+            )
 
     def query_time(
         self,
@@ -266,7 +326,13 @@ class SQLiteFrameIndex(FrameIndex):
         end_sec: float | None = None,
         zone: str | None = None,
         object_label: str | None = None,
+        modality: str = "text",
     ) -> list[dict[str, Any]]:
+        if modality not in {"text", "image"}:
+            raise ValueError(f"unknown modality {modality!r}; use 'text' or 'image'")
+        vec_col = "embedding" if modality == "text" else "image_embedding"
+        dim_col = "embed_dim" if modality == "text" else "image_embed_dim"
+
         q_vec = np.asarray(query_embedding, dtype=np.float32)
         if q_vec.size == 0:
             return []
@@ -280,19 +346,19 @@ class SQLiteFrameIndex(FrameIndex):
             end_sec=end_sec,
             zone=zone,
             object_label=object_label,
-            require_embedding=True,
+            vector_col=vec_col,
         )
         sql = f"SELECT f.* FROM frames f {where}"
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
 
         dim = int(q_vec.size)
-        compatible = [r for r in rows if r["embed_dim"] == dim and r["embedding"]]
+        compatible = [r for r in rows if r[dim_col] == dim and r[vec_col]]
         if not compatible:
             return []
 
         matrix = np.vstack(
-            [np.frombuffer(r["embedding"], dtype=np.float32) for r in compatible]
+            [np.frombuffer(r[vec_col], dtype=np.float32) for r in compatible]
         )
         scores = matrix @ q_vec
         order = np.argsort(scores)[::-1][:top_k]
@@ -301,6 +367,40 @@ class SQLiteFrameIndex(FrameIndex):
         for idx in order:
             item = _row_to_dict(compatible[int(idx)])
             item["score"] = round(float(scores[int(idx)]), 4)
+            results.append(item)
+        return results
+
+    def query_fts(
+        self,
+        query: str,
+        top_k: int = 5,
+        video: str | None = None,
+        start_sec: float | None = None,
+        end_sec: float | None = None,
+        zone: str | None = None,
+    ) -> list[dict[str, Any]]:
+        tokens = re.findall(r"[a-z0-9]+", query.lower())
+        if not tokens:
+            return []
+        fts_query = " OR ".join(tokens)
+
+        where, params = _build_where(
+            video=video, start_sec=start_sec, end_sec=end_sec, zone=zone
+        )
+        extra = f"AND {where[6:]}" if where else ""
+        sql = (
+            "SELECT f.*, bm25(frames_fts) AS rank_score "
+            "FROM frames_fts "
+            "JOIN frames f ON f.id = frames_fts.frame_id "
+            f"WHERE frames_fts MATCH ? {extra} "
+            "ORDER BY rank_score ASC LIMIT ?"
+        )
+        with self._lock:
+            rows = self._conn.execute(sql, [fts_query, *params, top_k]).fetchall()
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            item = _row_to_dict(row)
+            item["bm25_score"] = round(float(-row["rank_score"]), 4)
             results.append(item)
         return results
 

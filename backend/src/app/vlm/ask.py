@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
-import re
 import time
 from pathlib import Path
 
@@ -17,7 +15,9 @@ from ..config import (
     DEFAULT_ASK_BACKEND,
     DEFAULT_BACKEND as DEFAULT_CAPTION_BACKEND,
     DEFAULT_MAX_SIDE,
+    settings,
 )
+from ..index import get_embedder, get_index
 from ..utils import format_ts, parse_timestamp, resize_max_side, resolve_path
 from .answer import parse_answer
 from .frames import get_frame_store
@@ -170,63 +170,36 @@ def load_captions(
     return rows
 
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
-_STOPWORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "been", "by", "for", "from",
-    "had", "has", "have", "he", "her", "his", "in", "is", "it", "its", "of",
-    "on", "or", "she", "that", "the", "their", "them", "there", "they",
-    "this", "to", "was", "were", "what", "when", "where", "which", "who",
-    "with",
-}
-
-
-def _tokens(text: str) -> list[str]:
-    return [
-        token
-        for token in _TOKEN_RE.findall(text.lower())
-        if token not in _STOPWORDS
-    ]
-
-
-def bm25_scores(rows: list[dict], query: str) -> list[tuple[float, dict]]:
-    docs = [_tokens(row.get("caption", "")) for row in rows]
-    query_tokens = _tokens(query)
-    if not docs or not query_tokens:
-        return [(0.0, row) for row in rows]
-
-    n = len(docs)
-    avgdl = sum(len(doc) for doc in docs) / n
-    if avgdl == 0:
-        return [(0.0, row) for row in rows]
-
-    df: dict[str, int] = {}
-    for doc in docs:
-        for token in set(doc):
-            df[token] = df.get(token, 0) + 1
-
-    k1, b = 1.5, 0.75
-    scored: list[tuple[float, dict]] = []
-    for row, doc in zip(rows, docs):
-        length = len(doc)
-        score = 0.0
-        for token in query_tokens:
-            freq = doc.count(token)
-            if freq == 0:
-                continue
-            idf = math.log(1 + (n - df[token] + 0.5) / (df[token] + 0.5))
-            score += idf * freq * (k1 + 1) / (
-                freq + k1 * (1 - b + b * length / avgdl)
+def _retrieve_candidates(
+    video_path: str | Path,
+    question: str,
+    caption_backend: str,
+    top_k: int,
+) -> list[dict]:
+    """Retrieve candidate frames via unified SQLite FTS5 + embedding hybrid search."""
+    video_name = Path(video_path).name
+    store = get_index(settings.default_index_backend)
+    if store.count(video_name) > 0:
+        q_vec: list[float] | None = None
+        try:
+            q_vec = (
+                get_embedder(
+                    settings.default_embedder_backend, settings.default_embed_model
+                )
+                .embed_one(question)
+                .tolist()
             )
-        scored.append((score, row))
+        except Exception:
+            q_vec = None
+        return store.query_hybrid(
+            query=question,
+            query_embedding=q_vec,
+            top_k=top_k,
+            video=video_name,
+        )
 
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return scored
-
-
-def bm25_rank(rows: list[dict], query: str, top_k: int = 5) -> list[dict]:
-    scored = bm25_scores(rows, query)
-    positive = [row for score, row in scored if score > 0]
-    return (positive or [row for _, row in scored])[:top_k]
+    # Fallback for legacy JSONL-only clips not yet indexed in index.db
+    return load_captions(video_path, caption_backend)[:top_k]
 
 
 def ask_search(
@@ -241,12 +214,11 @@ def ask_search(
     max_side: int | None = DEFAULT_MAX_SIDE,
     verify: bool = False,
 ) -> dict:
-    """Retrieve candidate frames from captions, then verify each with the VLM."""
-    rows = load_captions(video_path, caption_backend)
-    scored = bm25_scores(rows, question)[:top_k]
+    """Retrieve candidate frames from the unified index, then verify with the VLM."""
+    rows = _retrieve_candidates(video_path, question, caption_backend, top_k)
 
     candidates: list[dict] = []
-    for score, row in scored:
+    for row in rows:
         answer = ask_at(
             video_path=video_path,
             question=question,
@@ -258,7 +230,8 @@ def ask_search(
             max_side=max_side,
             verify=verify,
         )
-        answer["retrieval_score"] = round(score, 3)
+        if "score" in row:
+            answer["retrieval_score"] = row["score"]
         answer["caption"] = row.get("caption")
         candidates.append(answer)
 

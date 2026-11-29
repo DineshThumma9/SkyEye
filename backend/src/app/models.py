@@ -23,9 +23,12 @@ class CaptionRequest(BaseModel):
     telemetry_path: str | None = None
     index: bool = True
     embed: bool = True
+    embed_image: bool = True
     index_backend: str = settings.default_index_backend
     embedder_backend: str = settings.default_embedder_backend
     embed_model: str | None = settings.default_embed_model
+    image_embedder_backend: str = settings.default_image_embedder_backend
+    image_embed_model: str | None = settings.default_image_embed_model
 
 
 class IndexSearchRequest(BaseModel):
@@ -36,6 +39,7 @@ class IndexSearchRequest(BaseModel):
     end_sec: float | None = None
     zone: str | None = None
     object_label: str | None = None
+    modality: str = "text"
     index_backend: str = settings.default_index_backend
     embedder_backend: str = settings.default_embedder_backend
     embed_model: str | None = settings.default_embed_model

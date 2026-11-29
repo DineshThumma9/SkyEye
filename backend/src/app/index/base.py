@@ -26,6 +26,8 @@ class FrameRecord:
     telemetry: dict[str, Any] | None = None
     embedding: list[float] | None = None
     embed_model: str | None = None
+    image_embedding: list[float] | None = None
+    image_embed_model: str | None = None
 
     def index_text(self) -> str:
         """Build the canonical text representation used for semantic embedding."""
@@ -46,6 +48,7 @@ class FrameRecord:
         data = asdict(self)
         if not include_embedding:
             data.pop("embedding", None)
+            data.pop("image_embedding", None)
         return data
 
 
@@ -95,8 +98,79 @@ class FrameIndex(ABC):
         end_sec: float | None = None,
         zone: str | None = None,
         object_label: str | None = None,
+        modality: str = "text",
     ) -> list[dict[str, Any]]:
-        """Rank frames by vector similarity with optional structured pre-filters."""
+        """Rank frames by vector similarity (`text` or `image` embedding)."""
+
+    @abstractmethod
+    def query_fts(
+        self,
+        query: str,
+        top_k: int = 5,
+        video: str | None = None,
+        start_sec: float | None = None,
+        end_sec: float | None = None,
+        zone: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Rank frames by full-text lexical BM25."""
+
+    def query_hybrid(
+        self,
+        query: str,
+        query_embedding: list[float] | None = None,
+        top_k: int = 5,
+        video: str | None = None,
+        start_sec: float | None = None,
+        end_sec: float | None = None,
+        zone: str | None = None,
+        object_label: str | None = None,
+        modality: str = "text",
+    ) -> list[dict[str, Any]]:
+        """Combine FTS5 BM25 + semantic similarity using Reciprocal Rank Fusion."""
+        fts_rows = self.query_fts(
+            query=query,
+            top_k=max(top_k * 3, 15),
+            video=video,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            zone=zone,
+        )
+        vec_rows = (
+            self.query_semantic(
+                query_embedding=query_embedding,
+                top_k=max(top_k * 3, 15),
+                video=video,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                zone=zone,
+                object_label=object_label,
+                modality=modality,
+            )
+            if query_embedding
+            else []
+        )
+
+        rrf_k = 60.0
+        scores: dict[int, float] = {}
+        by_id: dict[int, dict[str, Any]] = {}
+        for rank, row in enumerate(fts_rows):
+            fid = int(row["id"])
+            by_id[fid] = row
+            scores[fid] = scores.get(fid, 0.0) + 1.0 / (rrf_k + rank + 1)
+        for rank, row in enumerate(vec_rows):
+            fid = int(row["id"])
+            by_id.setdefault(fid, row)
+            if "score" in row:
+                by_id[fid]["vector_score"] = row["score"]
+            scores[fid] = scores.get(fid, 0.0) + 1.0 / (rrf_k + rank + 1)
+
+        ordered = sorted(scores.items(), key=lambda item: item[1], reverse=True)[:top_k]
+        results: list[dict[str, Any]] = []
+        for fid, rrf_score in ordered:
+            item = dict(by_id[fid])
+            item["score"] = round(rrf_score, 4)
+            results.append(item)
+        return results
 
     @abstractmethod
     def count(self, video: str | None = None) -> int:

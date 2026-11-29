@@ -13,9 +13,22 @@ from PIL import Image
 
 from .captioning import get_captioner
 from .config import BACKEND_DIR, CAPTIONS_DIR, DEFAULT_BACKEND, settings
-from .index import FrameRecord, get_embedder, get_index
+from .index import FrameRecord, get_embedder, get_image_embedder, get_index
 from .telemetry import generate_telemetry, load_telemetry, pair_telemetry
 from .utils import format_ts, resize_max_side, resolve_path
+from .vlm import ask_image,ask_search,ask_at 
+
+
+
+agent_prompt = ""
+
+
+
+
+def summerize_events():
+    pass
+
+
 
 # ---------------------------------------------------------------------------
 # LangChain agent (lazy: only initialised when an agent endpoint is used)
@@ -30,7 +43,12 @@ def get_agent():
         from langchain.chat_models import init_chat_model
 
         model = init_chat_model()
-        _agent = create_agent(model=model)
+        tools = [
+            ask_image,
+            ask_search,
+            ask_at 
+        ]
+        _agent = create_agent(prompt = agent_prompt ,model=model,tools = tools)
     return _agent
 
 
@@ -55,6 +73,7 @@ def _motion_score(
     return score, gray
 
 
+
 def caption_video(
     video_path: str | Path,
     interval: float = settings.default_interval,
@@ -72,9 +91,12 @@ def caption_video(
     telemetry_path: str | Path | None = None,
     index: bool = True,
     embed: bool = True,
+    embed_image: bool = True,
     index_backend: str = settings.default_index_backend,
     embedder_backend: str = settings.default_embedder_backend,
     embed_model: str | None = settings.default_embed_model,
+    image_embedder_backend: str = settings.default_image_embedder_backend,
+    image_embed_model: str | None = settings.default_image_embed_model,
 ) -> list[dict]:
     """Sample a video on interval OR motion, pair telemetry, caption, and index.
 
@@ -109,6 +131,11 @@ def caption_video(
     captioner = get_captioner(backend, model_id, dtype)
     index_store = get_index(index_backend) if index else None
     embedder = get_embedder(embedder_backend, embed_model) if (index and embed) else None
+    image_embedder = (
+        get_image_embedder(image_embedder_backend, image_embed_model)
+        if (index and embed_image)
+        else None
+    )
     embed_warned = False
 
     CAPTIONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -218,6 +245,19 @@ def caption_video(
                                     print(
                                         f"warning: embedding failed ({exc}); "
                                         "storing frame without vector",
+                                        flush=True,
+                                    )
+                                    embed_warned = True
+                        if image_embedder is not None:
+                            try:
+                                ivec = image_embedder.embed_image(image)
+                                record.image_embedding = ivec.tolist()
+                                record.image_embed_model = image_embedder.model_id
+                            except Exception as exc:
+                                if not embed_warned:
+                                    print(
+                                        f"warning: image embedding failed ({exc}); "
+                                        "storing frame without image vector",
                                         flush=True,
                                     )
                                     embed_warned = True

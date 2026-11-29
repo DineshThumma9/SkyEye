@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     default_index_backend: str = "sqlite"
     default_embedder_backend: str = "ollama"
     default_embed_model: str | None = None
+    default_image_embedder_backend: str = "ollama"
+    default_image_embed_model: str | None = None
 
     default_max_side: int = 640
     default_interval: float = 1.0

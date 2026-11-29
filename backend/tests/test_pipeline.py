@@ -63,6 +63,14 @@ class _DummyEmbedder:
         return vec / np.linalg.norm(vec)
 
 
+class _DummyImageEmbedder:
+    model_id = "dummy-image-embed"
+
+    def embed_image(self, image) -> np.ndarray:
+        vec = np.array([0.8, 0.2, 0.1], dtype=np.float32)
+        return vec / np.linalg.norm(vec)
+
+
 class PipelineTests(unittest.TestCase):
     def test_telemetry_generate_load_and_pair(self) -> None:
         points = generate_telemetry(duration_sec=5.0, step_sec=1.0)
@@ -96,6 +104,8 @@ class PipelineTests(unittest.TestCase):
                         telemetry={"zone": "garage", "lat": 18.5, "lon": 73.8, "altitude": 18.0},
                         embedding=[1.0, 0.0, 0.1],
                         embed_model="dummy-embed",
+                        image_embedding=[1.0, 0.0, 0.1],
+                        image_embed_model="dummy-image-embed",
                     ),
                     FrameRecord(
                         video="gate.mp4",
@@ -120,6 +130,19 @@ class PipelineTests(unittest.TestCase):
             hits = index.query_semantic([0.0, 1.0, 0.0], top_k=1)
             self.assertEqual(len(hits), 1)
             self.assertEqual(hits[0]["telemetry"]["zone"], "main_gate")
+
+            img_hits = index.query_semantic([1.0, 0.0, 0.0], top_k=1, modality="image")
+            self.assertEqual(len(img_hits), 1)
+            self.assertEqual(img_hits[0]["telemetry"]["zone"], "garage")
+
+            fts_hits = index.query_fts("F150", top_k=2)
+            self.assertEqual(len(fts_hits), 1)
+            self.assertIn("bm25_score", fts_hits[0])
+
+            hybrid_hits = index.query_hybrid(
+                "loitering gate", query_embedding=[0.0, 1.0, 0.0], top_k=2
+            )
+            self.assertEqual(hybrid_hits[0]["telemetry"]["zone"], "main_gate")
         finally:
             index.close()
 
@@ -145,6 +168,11 @@ class PipelineTests(unittest.TestCase):
                     patch.object(service_mod, "get_captioner", return_value=_DummyCaptioner()),
                     patch.object(service_mod, "get_index", return_value=index),
                     patch.object(service_mod, "get_embedder", return_value=_DummyEmbedder()),
+                    patch.object(
+                        service_mod,
+                        "get_image_embedder",
+                        return_value=_DummyImageEmbedder(),
+                    ),
                 ):
                     rows = service_mod.caption_video(
                         video_path=video_path,
@@ -194,6 +222,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(health.status_code, 200)
             self.assertIn("sqlite", health.json()["index_backends"])
             self.assertIn("ollama", health.json()["embedders"])
+            self.assertIn("ollama", health.json()["image_embedders"])
 
             with (
                 patch.object(router_mod, "get_index", return_value=index),

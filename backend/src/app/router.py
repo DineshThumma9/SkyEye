@@ -9,6 +9,7 @@ from .captioning import available_backends
 from .config import ASK_BACKENDS, CAPTIONS_DIR, DEFAULT_INDEX_BACKEND
 from .index import (
     available_embedders,
+    available_image_embedders,
     available_index_backends,
     get_embedder,
     get_index,
@@ -29,6 +30,7 @@ def health() -> dict:
         "ask_backends": ASK_BACKENDS,
         "index_backends": available_index_backends(),
         "embedders": available_embedders(),
+        "image_embedders": available_image_embedders(),
     }
 
 
@@ -50,9 +52,12 @@ def caption_endpoint(req: CaptionRequest) -> dict:
         telemetry_path=req.telemetry_path,
         index=req.index,
         embed=req.embed,
+        embed_image=req.embed_image,
         index_backend=req.index_backend,
         embedder_backend=req.embedder_backend,
         embed_model=req.embed_model,
+        image_embedder_backend=req.image_embedder_backend,
+        image_embed_model=req.image_embed_model,
     )
     return {
         "count": len(rows),
@@ -103,15 +108,28 @@ def index_search_endpoint(req: IndexSearchRequest) -> dict:
             status_code=503, detail=f"embedding failed: {exc}"
         ) from exc
 
-    results = store.query_semantic(
-        query_embedding=vec.tolist(),
-        top_k=req.top_k,
-        video=req.video,
-        start_sec=req.start_sec,
-        end_sec=req.end_sec,
-        zone=req.zone,
-        object_label=req.object_label,
-    )
+    if req.modality == "image":
+        results = store.query_semantic(
+            query_embedding=vec.tolist(),
+            top_k=req.top_k,
+            video=req.video,
+            start_sec=req.start_sec,
+            end_sec=req.end_sec,
+            zone=req.zone,
+            object_label=req.object_label,
+            modality="image",
+        )
+    else:
+        results = store.query_hybrid(
+            query=req.query,
+            query_embedding=vec.tolist(),
+            top_k=req.top_k,
+            video=req.video,
+            start_sec=req.start_sec,
+            end_sec=req.end_sec,
+            zone=req.zone,
+            object_label=req.object_label,
+        )
     return {"query": req.query, "count": len(results), "results": results}
 
 
