@@ -1,10 +1,13 @@
-
+"""Video captioning pipeline: sampling, captions, telemetry, and indexing."""
 
 from __future__ import annotations
 
 import json
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -12,44 +15,26 @@ import torch
 from PIL import Image
 
 from .captioning import get_captioner
+from .captioning.detector import get_detector
 from .config import BACKEND_DIR, CAPTIONS_DIR, DEFAULT_BACKEND, settings
+from .events import AlertRuleEngine, extract_events, get_event_store
 from .index import FrameRecord, get_embedder, get_image_embedder, get_index
 from .telemetry import generate_telemetry, load_telemetry, pair_telemetry
 from .utils import format_ts, resize_max_side, resolve_path
-from .vlm import ask_image,ask_search,ask_at 
 
 
-
-agent_prompt = ""
-
-
-
-
-def summerize_events():
-    pass
-
-
-
-# ---------------------------------------------------------------------------
-# LangChain agent (lazy: only initialised when an agent endpoint is used)
-# ---------------------------------------------------------------------------
-_agent = None
-
-
-def get_agent():
-    global _agent
-    if _agent is None:
-        from langchain.agents import create_agent
-        from langchain.chat_models import init_chat_model
-
-        model = init_chat_model()
-        tools = [
-            ask_image,
-            ask_search,
-            ask_at 
-        ]
-        _agent = create_agent(prompt = agent_prompt ,model=model,tools = tools)
-    return _agent
+def _emit(
+    emit: Callable[[str, dict[str, Any]], None] | None,
+    kind: str,
+    payload: dict[str, Any],
+) -> None:
+    """Best-effort progress event; a broken stream must not break captioning."""
+    if emit is None:
+        return
+    try:
+        emit(kind, payload)
+    except Exception:
+        pass
 
 
 def _motion_score(
@@ -97,6 +82,11 @@ def caption_video(
     embed_model: str | None = settings.default_embed_model,
     image_embedder_backend: str = settings.default_image_embedder_backend,
     image_embed_model: str | None = settings.default_image_embed_model,
+    detect: bool = settings.default_detect,
+    detect_model: str | None = None,
+    detect_conf: float = settings.default_detect_conf,
+    emit: Callable[[str, dict[str, Any]], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> list[dict]:
     """Sample a video on interval OR motion, pair telemetry, caption, and index.
 
@@ -119,6 +109,35 @@ def caption_video(
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     duration_sec = (frame_count / fps) if frame_count > 0 else 60.0
+    estimated_total = max(1, int(duration_sec / interval))
+    if max_frames:
+        estimated_total = min(max_frames, estimated_total)
+    _emit(
+        emit,
+        "status",
+        {
+            "stage": "opening",
+            "message": f"Opened {video_path.name} — {duration_sec:.0f}s at {fps:.1f} fps",
+            "detail": {
+                "width": width,
+                "height": height,
+                "fps": round(fps, 2),
+                "duration_sec": round(duration_sec, 1),
+            },
+        },
+    )
+    _emit(
+        emit,
+        "progress",
+        {
+            "sampled": 0,
+            "estimated_total": estimated_total,
+            "percent": 0,
+            "elapsed_sec": 0,
+            "eta_sec": None,
+            "last_latency_ms": None,
+        },
+    )
 
     if telemetry_path is not None:
         telemetry_points = load_telemetry(resolve_path(telemetry_path, BACKEND_DIR))
@@ -128,8 +147,27 @@ def caption_video(
         )
 
     torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
+    _emit(
+        emit,
+        "status",
+        {
+            "stage": "loading_model",
+            "message": f"Loading {backend} weights — first run may download model files",
+            "detail": {"backend": backend, "model_id": model_id},
+        },
+    )
     captioner = get_captioner(backend, model_id, dtype)
+    detector = (
+        get_detector(
+            model_id=detect_model or settings.default_detect_model,
+            conf=detect_conf,
+        )
+        if detect
+        else None
+    )
     index_store = get_index(index_backend) if index else None
+    event_store = get_event_store()
+    rule_engine = AlertRuleEngine()
     embedder = get_embedder(embedder_backend, embed_model) if (index and embed) else None
     image_embedder = (
         get_image_embedder(image_embedder_backend, image_embed_model)
@@ -160,10 +198,34 @@ def caption_video(
         f"interval={interval}s, motion_threshold={motion_threshold} -> {out_path}",
         flush=True,
     )
+    _emit(
+        emit,
+        "status",
+        {
+            "stage": "captioning",
+            "message": f"Captioning frames at {interval:g}s intervals with {captioner.name}",
+            "detail": {
+                "backend": captioner.name,
+                "indexing": index_store is not None,
+                "motion_threshold": motion_threshold,
+            },
+        },
+    )
 
     try:
         with out_path.open("w", encoding="utf-8") as out:
             while True:
+                if cancel is not None and cancel.is_set():
+                    _emit(
+                        emit,
+                        "status",
+                        {
+                            "stage": "cancelled",
+                            "message": "Cancelled — stopping between frames",
+                            "detail": {"sampled": sampled},
+                        },
+                    )
+                    break
                 ok, frame = cap.read()
                 if not ok:
                     break
@@ -191,6 +253,9 @@ def caption_video(
 
                     t0 = time.perf_counter()
                     result = captioner.caption(image, task, max_new_tokens)
+                    objects = list(result.objects)
+                    if detector is not None:
+                        objects.extend(detector.detect(image))
                     latency_ms = (time.perf_counter() - t0) * 1000
 
                     tel = pair_telemetry(ts, telemetry_points)
@@ -206,7 +271,7 @@ def caption_video(
                         "motion_score": round(motion_score, 4),
                         "caption": result.caption,
                         "task": result.task,
-                        "objects": result.objects,
+                        "objects": objects,
                         "telemetry": tel_dict,
                         "latency_ms": round(latency_ms, 1),
                         "interval_sec": interval,
@@ -232,7 +297,7 @@ def caption_video(
                             task=result.task,
                             trigger=trigger,
                             motion_score=round(motion_score, 4),
-                            objects=result.objects,
+                            objects=objects,
                             telemetry=tel_dict,
                         )
                         if embedder is not None:
@@ -263,11 +328,53 @@ def caption_video(
                                     embed_warned = True
                         index_store.upsert_frame(record)
 
+                    frame_events = extract_events(row)
+                    frame_alerts = rule_engine.evaluate(row, frame_events)
+                    if frame_events:
+                        event_store.record_events(frame_events)
+                    if frame_alerts:
+                        event_store.record_alerts(frame_alerts)
+                        for alert in frame_alerts:
+                            print(f"ALERT [{alert['severity']}]: {alert['message']}", flush=True)
+                            _emit(emit, "alert", alert)
+
                     sampled += 1
                     print(
                         f"[{sampled}] {row['timestamp']} [{trigger}] {row['caption']}  "
                         f"({latency_ms:.0f} ms)",
                         flush=True,
+                    )
+                    _emit(
+                        emit,
+                        "frame",
+                        {
+                            "video": row["video"],
+                            "frame_index": row["frame_index"],
+                            "timestamp_sec": row["timestamp_sec"],
+                            "timestamp": row["timestamp"],
+                            "caption": row["caption"],
+                            "objects": row["objects"],
+                            "telemetry": tel_dict,
+                            "trigger": trigger,
+                            "model": result.model,
+                            "backend": result.backend,
+                            "latency_ms": round(latency_ms, 1),
+                        },
+                    )
+                    elapsed_now = time.perf_counter() - started
+                    _emit(
+                        emit,
+                        "progress",
+                        {
+                            "sampled": sampled,
+                            "estimated_total": estimated_total,
+                            "percent": min(99, round((sampled / estimated_total) * 100)),
+                            "elapsed_sec": round(elapsed_now, 1),
+                            "eta_sec": round(
+                                max(0, (estimated_total - sampled) * elapsed_now / sampled), 1
+                            ),
+                            "last_latency_ms": round(latency_ms, 1),
+                        },
                     )
 
                     if max_frames and sampled >= max_frames:
@@ -282,6 +389,33 @@ def caption_video(
         f"done: {sampled} captions in {elapsed:.1f}s "
         f"({elapsed / max(sampled, 1):.2f}s/frame) -> {out_path}",
         flush=True,
+    )
+    if cancel is not None and cancel.is_set():
+        return rows
+    _emit(
+        emit,
+        "progress",
+        {
+            "sampled": sampled,
+            "estimated_total": estimated_total,
+            "percent": 100,
+            "elapsed_sec": round(elapsed, 1),
+            "eta_sec": 0,
+            "last_latency_ms": None,
+        },
+    )
+    _emit(
+        emit,
+        "status",
+        {
+            "stage": "done",
+            "message": f"Done — {sampled} frames captioned in {elapsed:.1f}s",
+            "detail": {
+                "count": sampled,
+                "elapsed_sec": round(elapsed, 1),
+                "output": str(out_path),
+            },
+        },
     )
     return rows
 

@@ -173,6 +173,11 @@ class PipelineTests(unittest.TestCase):
                         "get_image_embedder",
                         return_value=_DummyImageEmbedder(),
                     ),
+                    patch.object(
+                        service_mod,
+                        "get_event_store",
+                        return_value=__import__("app.events", fromlist=["EventStore"]).EventStore(":memory:"),
+                    ),
                 ):
                     rows = service_mod.caption_video(
                         video_path=video_path,
@@ -181,6 +186,7 @@ class PipelineTests(unittest.TestCase):
                         min_gap_sec=0.5,
                         motion_check_every=1,
                         output=out_path,
+                        detect=False,
                     )
                     triggers = [r["trigger"] for r in rows]
                     self.assertIn("interval", triggers)
@@ -193,6 +199,7 @@ class PipelineTests(unittest.TestCase):
                         interval=0.5,
                         motion_threshold=0.0,
                         output=tmp_dir / "fast.jsonl",
+                        detect=False,
                     )
                     self.assertGreaterEqual(len(rows_fast), 5)
                     self.assertTrue(all(r["trigger"] == "interval" for r in rows_fast))
@@ -256,6 +263,183 @@ class PipelineTests(unittest.TestCase):
         res_status = runner.invoke(cli_mod.cli, ["status"])
         self.assertEqual(res_status.exit_code, 0)
         self.assertIn("jojo.mp4", res_status.output)
+
+    def test_anti_hallucination_guards(self) -> None:
+        from app.agent import tools as agent_tools
+
+        points = generate_telemetry(duration_sec=2.0, step_sec=1.0)
+        self.assertTrue(all(p.zone is None for p in points))
+
+        index = SQLiteFrameIndex(":memory:")
+        try:
+            index.upsert_frames(
+                [
+                    FrameRecord(
+                        video="external_clip.mp4",
+                        frame_index=0,
+                        timestamp_sec=0.0,
+                        timestamp="00:00:00.00",
+                        caption="A man sitting at a desk with a monitor",
+                        backend="blip",
+                        model="blip-base",
+                        embedding=[1.0, 0.0, 0.0],
+                        embed_model="dummy-embed",
+                    )
+                ]
+            )
+            with (
+                patch.object(agent_tools, "_store", return_value=index),
+                patch.object(agent_tools, "get_embedder", return_value=_DummyEmbedder()),
+            ):
+                listed = agent_tools.list_videos.invoke({})
+                self.assertEqual(listed[0]["video"], "external_clip.mp4")
+                self.assertEqual(listed[0]["indexed_frames"], 1)
+                self.assertFalse(listed[0]["has_video_file"])
+
+                no_hit = agent_tools.search_frames.invoke({"query": "helicopter"})
+                self.assertEqual(len(no_hit), 1)
+                self.assertIn("message", no_hit[0])
+        finally:
+            index.close()
+
+    def test_optional_yolo_detection_in_caption_loop(self) -> None:
+        from app.service import caption_video
+
+        class _DummyDetector:
+            def detect(self, image) -> list[dict]:
+                return [{"label": "truck", "confidence": 0.91, "bbox": [1.0, 2.0, 30.0, 40.0]}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            video_path = tmp_dir / "clip.mp4"
+            out_path = tmp_dir / "captions.jsonl"
+            db_path = tmp_dir / "index.db"
+
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            writer = cv2.VideoWriter(str(video_path), fourcc, 10.0, (160, 120))
+            for _ in range(5):
+                writer.write(np.zeros((120, 160, 3), dtype=np.uint8))
+            writer.release()
+
+            index = SQLiteFrameIndex(db_path)
+            try:
+                with (
+                    patch("app.service.get_captioner", return_value=_DummyCaptioner()),
+                    patch("app.service.get_detector", return_value=_DummyDetector()),
+                    patch("app.service.get_index", return_value=index),
+                    patch("app.service.get_embedder", return_value=_DummyEmbedder()),
+                    patch("app.service.get_image_embedder", return_value=_DummyImageEmbedder()),
+                    patch(
+                        "app.service.get_event_store",
+                        return_value=__import__("app.events", fromlist=["EventStore"]).EventStore(":memory:"),
+                    ),
+                ):
+                    rows = caption_video(
+                        video_path=video_path,
+                        interval=1.0,
+                        motion_threshold=0.0,
+                        output=out_path,
+                        detect=True,
+                    )
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["objects"][0]["label"], "truck")
+                self.assertEqual(len(index.query_object("truck")), 1)
+            finally:
+                index.close()
+
+    def test_events_drone_rules_and_agent_tools(self) -> None:
+        from app.agent import tools as agent_tools
+        from app.events import AlertRuleEngine, EventStore, RuleConfig, extract_events
+
+        engine = AlertRuleEngine(RuleConfig(dwell_sec=10.0, repeat_gap_sec=8.0, cooldown_sec=5.0))
+        store = EventStore(":memory:")
+        index = SQLiteFrameIndex(":memory:")
+        try:
+            frames = [
+                # t=0s: truck spotted (caption fallback, objects=[])
+                {
+                    "video": "patrol.mp4",
+                    "frame_index": 0,
+                    "timestamp_sec": 0.0,
+                    "timestamp": "00:00:00.00",
+                    "caption": "A blue truck driving along an open road",
+                    "objects": [],
+                    "motion_score": 0.05,
+                    "telemetry": {"lat": 18.5, "lon": 73.8, "altitude": 25.0},
+                },
+                # t=2s: person appears
+                {
+                    "video": "patrol.mp4",
+                    "frame_index": 20,
+                    "timestamp_sec": 2.0,
+                    "timestamp": "00:00:02.00",
+                    "caption": "A person walking on the road",
+                    "objects": [{"label": "person", "confidence": 0.9, "bbox": [0, 0, 10, 20]}],
+                    "motion_score": 0.04,
+                    "telemetry": {"lat": 18.5, "lon": 73.8, "altitude": 25.0},
+                },
+                # t=12s: person still present -> sustained_presence (10s) + truck returns -> repeat_sighting + proximity
+                {
+                    "video": "patrol.mp4",
+                    "frame_index": 120,
+                    "timestamp_sec": 12.0,
+                    "timestamp": "00:00:12.00",
+                    "caption": "A person standing near a blue truck",
+                    "objects": [
+                        {"label": "person", "confidence": 0.9, "bbox": [0, 0, 10, 20]},
+                        {"label": "truck", "confidence": 0.85, "bbox": [30, 10, 80, 50]},
+                    ],
+                    "motion_score": 0.15,
+                    "telemetry": {"lat": 18.5, "lon": 73.8, "altitude": 25.0, "hour": 1},
+                },
+            ]
+
+            for row in frames:
+                evs = extract_events(row)
+                als = engine.evaluate(row, evs)
+                store.record_events(evs)
+                store.record_alerts(als)
+                index.upsert_frame(
+                    FrameRecord(
+                        video=row["video"],
+                        frame_index=row["frame_index"],
+                        timestamp_sec=row["timestamp_sec"],
+                        timestamp=row["timestamp"],
+                        caption=row["caption"],
+                        backend="dummy",
+                        model="dummy",
+                        objects=row["objects"],
+                        telemetry=row["telemetry"],
+                    )
+                )
+
+            all_events = store.query_events(video="patrol.mp4")
+            self.assertGreaterEqual(len(all_events), 4)
+            self.assertTrue(all(ev["zone"] is None for ev in all_events))
+
+            rules_fired = {al["rule"] for al in store.query_alerts(video="patrol.mp4")}
+            self.assertIn("sustained_presence", rules_fired)
+            self.assertIn("repeat_sighting", rules_fired)
+            self.assertIn("person_vehicle_proximity", rules_fired)
+            self.assertIn("motion_activity", rules_fired)
+            self.assertIn("after_hours", rules_fired)
+            self.assertNotIn("restricted_zone", rules_fired)
+
+            with (
+                patch.object(agent_tools, "_store", return_value=index),
+                patch.object(agent_tools, "_event_store", return_value=store),
+            ):
+                ev_res = agent_tools.get_events.invoke({"video": "patrol.mp4", "object_label": "truck"})
+                self.assertEqual(len(ev_res), 2)
+                al_res = agent_tools.get_alerts.invoke({"video": "patrol.mp4"})
+                self.assertGreaterEqual(len(al_res), 4)
+                sum_res = agent_tools.summarize_video.invoke({"video": "patrol.mp4"})
+                self.assertEqual(sum_res["indexed_frames"], 3)
+                self.assertEqual(sum_res["object_counts"]["truck"], 2)
+                self.assertGreaterEqual(len(sum_res["alerts"]), 4)
+        finally:
+            store.close()
+            index.close()
 
 
 if __name__ == "__main__":

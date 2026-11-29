@@ -1,12 +1,30 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import mimetypes
+import re
+import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 
+from .agent import chat as agent_chat
 from .captioning import available_backends
-from .config import ASK_BACKENDS, CAPTIONS_DIR, DEFAULT_INDEX_BACKEND
+from .events import get_event_store
+from .config import (
+    ASK_BACKENDS,
+    BACKEND_DIR,
+    CAPTIONS_DIR,
+    DATA_DIR,
+    DEFAULT_ASK_BACKEND,
+    DEFAULT_BACKEND,
+    DEFAULT_INDEX_BACKEND,
+    settings,
+)
+from .jobs import JobConflict, manager
 from .index import (
     available_embedders,
     available_image_embedders,
@@ -14,8 +32,16 @@ from .index import (
     get_embedder,
     get_index,
 )
-from .models import AskImageRequest, AskRequest, CaptionRequest, IndexSearchRequest
+from .models import (
+    AskImageRequest,
+    AskRequest,
+    CaptionJobRequest,
+    CaptionRequest,
+    ChatRequest,
+    IndexSearchRequest,
+)
 from .service import caption_video
+from .utils import resolve_path
 from .vlm import ask_at, ask_image, ask_search
 
 
@@ -32,6 +58,153 @@ def health() -> dict:
         "embedders": available_embedders(),
         "image_embedders": available_image_embedders(),
     }
+
+
+@router.get("/models")
+def models_endpoint() -> dict:
+    """Capabilities the frontend model selectors can choose from."""
+    return {
+        "caption_backends": available_backends(),
+        "ask_backends": ASK_BACKENDS,
+        "embedder_backends": available_embedders(),
+        "image_embedder_backends": available_image_embedders(),
+        "index_backends": available_index_backends(),
+        "defaults": {
+            "caption": DEFAULT_BACKEND,
+            "ask": DEFAULT_ASK_BACKEND,
+            "embedder": settings.default_embedder_backend,
+            "embed_model": settings.default_embed_model,
+            "image_embedder": settings.default_image_embedder_backend,
+            "image_embed_model": settings.default_image_embed_model,
+            "index": DEFAULT_INDEX_BACKEND,
+        },
+    }
+
+
+UPLOADS_DIR = DATA_DIR / "uploads"
+VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi", ".mpg", ".mpeg"}
+
+
+@router.post("/videos/upload")
+async def upload_video(file: UploadFile = File(...)) -> dict:
+    """Store an uploaded clip on the server so jobs can read it by path."""
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in VIDEO_SUFFIXES:
+        raise HTTPException(status_code=400, detail="unsupported video type")
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    video_id = uuid.uuid4().hex
+    raw_stem = Path(file.filename or "upload").stem
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_stem).strip("._") or "upload"
+    destination = UPLOADS_DIR / f"{safe_stem}_{video_id[:8]}{suffix}"
+    with destination.open("wb") as handle:
+        while chunk := await file.read(1024 * 1024):
+            handle.write(chunk)
+    return {
+        "video_id": video_id,
+        "video_path": str(destination.relative_to(BACKEND_DIR)),
+        "filename": file.filename,
+        "size": destination.stat().st_size,
+    }
+
+
+@router.get("/videos/file")
+def video_file(name: str) -> FileResponse:
+    """Serve a known dataset/upload clip so the UI can preview it."""
+    filename = Path(name).name
+    for root in (UPLOADS_DIR, DATASET_DIR, DATASET_DIR / "videos"):
+        if not root.exists():
+            continue
+        for path in root.rglob(filename):
+            if path.is_file() and path.suffix.lower() in VIDEO_SUFFIXES:
+                media_type = mimetypes.guess_type(path.name)[0] or "video/mp4"
+                return FileResponse(path, media_type=media_type, filename=path.name)
+    raise HTTPException(status_code=404, detail="video not found")
+
+
+@router.post("/caption/jobs")
+def create_caption_job(req: CaptionJobRequest) -> dict:
+    path = resolve_path(req.video_path, BACKEND_DIR)
+    if not path.is_file():
+        raise HTTPException(status_code=400, detail="video not found on server")
+    params = req.model_dump()
+    params["video_path"] = path
+    try:
+        job = manager.create(params)
+    except JobConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"job_id": job.id, "status": job.status}
+
+
+@router.get("/caption/jobs/{job_id}")
+def get_caption_job(job_id: str) -> dict:
+    job = manager.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    return manager.snapshot(job)
+
+
+@router.post("/caption/jobs/{job_id}/cancel")
+def cancel_caption_job(job_id: str) -> dict:
+    job = manager.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    manager.cancel(job)
+    return {"job_id": job_id, "status": job.status}
+
+
+@router.get("/caption/jobs/{job_id}/stream")
+async def stream_caption_job(job_id: str, request: Request) -> StreamingResponse:
+    """SSE stream of status / progress / frame events for one caption job."""
+    job = manager.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    try:
+        last_id = int(request.headers.get("last-event-id") or 0)
+    except ValueError:
+        last_id = 0
+    queue = manager.subscribe(job, asyncio.get_running_loop(), last_id)
+
+    async def event_stream():
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                yield (
+                    f"id: {event['id']}\n"
+                    f"event: {event['type']}\n"
+                    f"data: {json.dumps(event['data'])}\n\n"
+                )
+                if event["type"] == "error" or (
+                    event["type"] == "status"
+                    and event["data"].get("stage") in {"done", "error", "cancelled"}
+                ):
+                    break
+        finally:
+            manager.unsubscribe(job, queue)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/chat")
+def chat_endpoint(req: ChatRequest) -> dict:
+    try:
+        return agent_chat(
+            message=req.message,
+            session_id=req.session_id,
+            provider=req.provider,
+            model=req.model,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"agent failed: {exc}") from exc
 
 
 @router.post("/caption")
@@ -58,6 +231,9 @@ def caption_endpoint(req: CaptionRequest) -> dict:
         embed_model=req.embed_model,
         image_embedder_backend=req.image_embedder_backend,
         image_embed_model=req.image_embed_model,
+        detect=req.detect,
+        detect_model=req.detect_model,
+        detect_conf=req.detect_conf,
     )
     return {
         "count": len(rows),
@@ -66,6 +242,42 @@ def caption_endpoint(req: CaptionRequest) -> dict:
         ),
         "captions": rows,
     }
+
+
+@router.get("/events")
+def events_endpoint(
+    video: str | None = None,
+    zone: str | None = None,
+    object_label: str | None = None,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+    limit: int = 50,
+) -> dict:
+    rows = get_event_store().query_events(
+        video=video,
+        zone=zone,
+        object_label=object_label,
+        start_sec=start_sec,
+        end_sec=end_sec,
+        limit=limit,
+    )
+    return {"count": len(rows), "events": rows}
+
+
+@router.get("/alerts")
+def alerts_endpoint(
+    video: str | None = None,
+    severity: str | None = None,
+    rule: str | None = None,
+    limit: int = 50,
+) -> dict:
+    rows = get_event_store().query_alerts(
+        video=video,
+        severity=severity,
+        rule=rule,
+        limit=limit,
+    )
+    return {"count": len(rows), "alerts": rows}
 
 
 @router.get("/index/frames")

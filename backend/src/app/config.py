@@ -34,6 +34,18 @@ class Settings(BaseSettings):
     default_motion_threshold: float = 0.015
     default_min_gap_sec: float = 0.5
     default_motion_check_every: int = 2
+    default_detect: bool = True
+    default_detect_model: str = "yolov8n.pt"
+    default_detect_conf: float = 0.35
+
+    # Analyst agent (LangChain). Groq is the fast default; Ollama is local.
+    agent_provider: str = "groq"
+    agent_model: str | None = None
+    agent_temperature: float = 0.0
+    agent_ollama_url: str = "http://localhost:11434"
+    agent_inspect_backend: str = "smolvlm"
+    agent_recursion_limit: int = 12
+    groq_api_key: str | None = None
 
 
 settings = Settings()

@@ -52,13 +52,49 @@ class OllamaEmbedder(Embedder):
         return _l2_normalize(np.asarray(embeddings, dtype=np.float32))
 
 
+class HuggingFaceEmbedder(Embedder):
+    """Local SentenceTransformer embedder (works on Kaggle and offline)."""
+
+    name = "huggingface"
+    default_model = "google/embeddinggemma-2"
+
+    def __init__(self, model_id: str | None = None) -> None:
+        super().__init__(model_id)
+        self._model = None
+
+    def _get_model(self):
+        if self._model is None:
+            import torch
+            from sentence_transformers import SentenceTransformer
+
+            dtype = (
+                torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32
+            )
+            self._model = SentenceTransformer(
+                self.model_id, model_kwargs={"torch_dtype": dtype}
+            )
+        return self._model
+
+    def embed(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.empty((0, 0), dtype=np.float32)
+        vecs = self._get_model().encode(
+            list(texts), normalize_embeddings=True, batch_size=32
+        )
+        return np.asarray(vecs, dtype=np.float32)
+
+
 EMBEDDERS: dict[str, type[Embedder]] = {
     OllamaEmbedder.name: OllamaEmbedder,
+    HuggingFaceEmbedder.name: HuggingFaceEmbedder,
 }
 
 
 def available_embedders() -> list[str]:
     return sorted(EMBEDDERS)
+
+
+_EMBEDDER_CACHE: dict[tuple[str, str], Embedder] = {}
 
 
 def get_embedder(
@@ -70,7 +106,10 @@ def get_embedder(
         raise ValueError(
             f"unknown embedder {backend!r}; available: {', '.join(available_embedders())}"
         )
-    return EMBEDDERS[key](model_id=model_id)
+    cache_key = (key, model_id or "")
+    if cache_key not in _EMBEDDER_CACHE:
+        _EMBEDDER_CACHE[cache_key] = EMBEDDERS[key](model_id=model_id)
+    return _EMBEDDER_CACHE[cache_key]
 
 
 class ImageEmbedder(ABC):
@@ -113,13 +152,52 @@ class OllamaImageEmbedder(ImageEmbedder):
         return _l2_normalize(np.asarray(embeddings, dtype=np.float32))
 
 
+class HuggingFaceImageEmbedder(ImageEmbedder):
+    """Multimodal embeddings from the same local SentenceTransformer."""
+
+    name = "huggingface"
+    default_model = "google/embeddinggemma-2"
+
+    def __init__(self, model_id: str | None = None) -> None:
+        super().__init__(model_id)
+        self._model = None
+
+    def _get_model(self):
+        if self._model is None:
+            import torch
+            from sentence_transformers import SentenceTransformer
+
+            dtype = (
+                torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32
+            )
+            self._model = SentenceTransformer(
+                self.model_id, model_kwargs={"torch_dtype": dtype}
+            )
+        return self._model
+
+    def embed_images(self, images: list[Image.Image]) -> np.ndarray:
+        if not images:
+            return np.empty((0, 0), dtype=np.float32)
+        vecs = []
+        for image in images:
+            vec = self._get_model().encode(
+                {"image": image}, normalize_embeddings=True
+            )
+            vecs.append(np.asarray(vec, dtype=np.float32).reshape(-1))
+        return _l2_normalize(np.stack(vecs))
+
+
 IMAGE_EMBEDDERS: dict[str, type[ImageEmbedder]] = {
     OllamaImageEmbedder.name: OllamaImageEmbedder,
+    HuggingFaceImageEmbedder.name: HuggingFaceImageEmbedder,
 }
 
 
 def available_image_embedders() -> list[str]:
     return sorted(IMAGE_EMBEDDERS)
+
+
+_IMAGE_EMBEDDER_CACHE: dict[tuple[str, str], ImageEmbedder] = {}
 
 
 def get_image_embedder(
@@ -132,4 +210,7 @@ def get_image_embedder(
             f"unknown image embedder {backend!r}; "
             f"available: {', '.join(available_image_embedders())}"
         )
-    return IMAGE_EMBEDDERS[key](model_id=model_id)
+    cache_key = (key, model_id or "")
+    if cache_key not in _IMAGE_EMBEDDER_CACHE:
+        _IMAGE_EMBEDDER_CACHE[cache_key] = IMAGE_EMBEDDERS[key](model_id=model_id)
+    return _IMAGE_EMBEDDER_CACHE[cache_key]

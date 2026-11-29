@@ -17,7 +17,7 @@ class TelemetryPoint:
     lat: float
     lon: float
     altitude: float
-    zone: str
+    zone: str | None = None
     heading: float = 0.0
     speed_mps: float = 0.0
 
@@ -46,7 +46,7 @@ def load_telemetry(path: str | Path) -> list[TelemetryPoint]:
             lat=float(item["lat"]),
             lon=float(item["lon"]),
             altitude=float(item.get("altitude", 18.0)),
-            zone=str(item.get("zone", "perimeter")),
+            zone=str(item["zone"]) if item.get("zone") else None,
             heading=float(item.get("heading", 0.0)),
             speed_mps=float(item.get("speed_mps", 0.0)),
         )
@@ -62,9 +62,13 @@ def generate_telemetry(
     base_lat: float = 18.5204,
     base_lon: float = 73.8567,
     altitude: float = 18.0,
-    zones: tuple[str, ...] = DEFAULT_ZONES,
+    zones: tuple[str, ...] | None = None,
 ) -> list[TelemetryPoint]:
-    """Generate deterministic simulated patrol telemetry for a property."""
+    """Generate deterministic simulated patrol telemetry.
+
+    Leaves `zone` as None unless `zones` is explicitly provided so unmapped
+    footage does not receive fabricated property zone labels.
+    """
     if step_sec <= 0:
         raise ValueError("step_sec must be > 0")
 
@@ -75,7 +79,11 @@ def generate_telemetry(
     for i in range(count):
         ts = round(i * step_sec, 3)
         angle = (i * 0.25) % (2 * math.pi)
-        zone = zones[(i // max(1, count // len(zones))) % len(zones)]
+        zone = (
+            zones[(i // max(1, count // len(zones))) % len(zones)]
+            if zones
+            else None
+        )
         lat = round(base_lat + 0.00025 * math.sin(angle), 6)
         lon = round(base_lon + 0.00025 * math.cos(angle), 6)
         alt = round(altitude + 0.8 * math.sin(angle * 2), 2)

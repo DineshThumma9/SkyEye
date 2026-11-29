@@ -3,6 +3,8 @@
 from .base import FrameIndex, FrameRecord
 from .embedder import (
     Embedder,
+    HuggingFaceEmbedder,
+    HuggingFaceImageEmbedder,
     ImageEmbedder,
     OllamaEmbedder,
     OllamaImageEmbedder,
@@ -25,6 +27,8 @@ __all__ = [
     "Embedder",
     "FrameIndex",
     "FrameRecord",
+    "HuggingFaceEmbedder",
+    "HuggingFaceImageEmbedder",
     "INDEX_BACKENDS",
     "ImageEmbedder",
     "LanceDBFrameIndex",

@@ -21,6 +21,7 @@ dependencies = [
     "langchain-ollama>=1.2.0",
     "ollama>=0.6.3",
     "opencv-python-headless>=5.1.0.95",
+    "python-multipart>=0.0.20",
     "pydantic-settings>=2.16.3",
     "rich>=15.0.0",
     "timm>=1.0.31",
@@ -28,6 +29,8 @@ dependencies = [
     "torchvision",
     "transformers>=4.49,<4.50",
     "typer>=0.29.3",
+    "uvicorn>=0.55.0",
+    "ultralytics>=8.4.220",
 ]
 
 [project.scripts]

@@ -12,6 +12,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
+from .agent import chat as agent_chat
 from .captioning import available_backends
 from .config import (
     ASK_BACKENDS,
@@ -232,12 +233,42 @@ def _interactive_search() -> None:
         _render_search_results(rows, "Time Range Results")
 
 
+def _interactive_agent_chat(
+    provider: str | None = None,
+    model: str | None = None,
+    session: str = "cli",
+) -> None:
+    console.print("[dim]Agent chat. Type 'exit' or leave blank to quit.[/dim]")
+    while True:
+        question = Prompt.ask("You", default="").strip()
+        if not question or question.lower() in {"exit", "quit"}:
+            return
+        try:
+            with console.status("[bold cyan]Analyst thinking...[/bold cyan]"):
+                result = agent_chat(
+                    question,
+                    session_id=session,
+                    provider=provider,
+                    model=model,
+                )
+        except Exception as exc:
+            console.print(f"[red]Error:[/red] {exc}")
+            continue
+        console.print(Panel(result["answer"], title="SkyEye", border_style="cyan"))
+        if result["tool_calls"]:
+            names = ", ".join(
+                call.get("name") or "?" for call in result["tool_calls"]
+            )
+            console.print(f"[dim]tools: {names}[/dim]")
+
+
 def _interactive_menu() -> None:
     actions = [
         "Process video (caption + motion + telemetry + index)",
         "Ask VLM about a video timestamp",
         "Ask VLM about a standalone image/frame",
         "Search index (semantic / object / time)",
+        "Chat with analyst agent",
         "Show status",
         "Exit",
     ]
@@ -253,6 +284,8 @@ def _interactive_menu() -> None:
                 _interactive_ask_image()
             elif choice.startswith("Search index"):
                 _interactive_search()
+            elif choice.startswith("Chat with analyst"):
+                _interactive_agent_chat()
             elif choice == "Show status":
                 status()
             else:
@@ -295,6 +328,42 @@ def status() -> None:
 
 
 @cli.command()
+def chat(
+    question: Optional[str] = typer.Argument(
+        None, help="Question for the analyst agent"
+    ),
+    provider: str = typer.Option(
+        settings.agent_provider, help="Agent provider: groq or ollama"
+    ),
+    model: Optional[str] = typer.Option(None, help="Override the model id"),
+    session: str = typer.Option("cli", help="Conversation id for follow-up memory"),
+) -> None:
+    """Chat with the SkyEye analyst agent (tools + system prompt)."""
+    if not question:
+        _interactive_agent_chat(provider=provider, model=model, session=session)
+        return
+
+    try:
+        with console.status("[bold cyan]Analyst thinking...[/bold cyan]"):
+            result = agent_chat(
+                question,
+                session_id=session,
+                provider=provider,
+                model=model,
+            )
+    except Exception as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(1) from exc
+
+    console.print(Panel(result["answer"], title="SkyEye", border_style="cyan"))
+    if result["tool_calls"]:
+        names = ", ".join(
+            call.get("name") or "?" for call in result["tool_calls"]
+        )
+        console.print(f"[dim]tools: {names}[/dim]")
+
+
+@cli.command()
 def caption(
     video: Optional[str] = typer.Argument(
         None, help="Video path, filename, or stem (e.g. jojo)"
@@ -304,6 +373,12 @@ def caption(
     ),
     max_frames: Optional[int] = typer.Option(None, help="Stop after N sampled frames"),
     backend: str = typer.Option(DEFAULT_BACKEND, help="Captioning backend"),
+    model: Optional[str] = typer.Option(
+        None, "--model", help="Model id or local path (overrides backend default)"
+    ),
+    dtype: Optional[str] = typer.Option(
+        None, "--dtype", help="float32, float16, or bfloat16 (backend default)"
+    ),
     max_side: int = typer.Option(
         settings.default_max_side, help="Max side pixels (0 disables)"
     ),
@@ -318,6 +393,9 @@ def caption(
     no_image_embed: bool = typer.Option(
         False, "--no-image-embed", help="Skip image embeddings"
     ),
+    detect: bool = typer.Option(
+        settings.default_detect, "--detect/--no-detect", help="Run optional YOLO object detection"
+    ),
 ) -> None:
     """Caption a video on interval OR motion, pair telemetry, and index."""
     target = resolve_video(video) if video else _pick_video()
@@ -326,11 +404,14 @@ def caption(
         interval=interval,
         max_frames=max_frames,
         backend=backend,
+        model_id=model,
+        dtype=dtype,
         max_side=max_side or None,
         motion_threshold=motion_threshold,
         min_gap_sec=min_gap,
         embed=not no_embed,
         embed_image=not no_image_embed,
+        detect=detect,
     )
 
 
