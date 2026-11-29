@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Kaggle CLI wrapper: loads backend/.env (so KAGGLE_API_TOKEN works) and
+# pins the `six` dependency that kaggle 2.2.x forgets to declare.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [[ -f "$ROOT/backend/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$ROOT/backend/.env"
+  set +a
+fi
+
+exec uvx --with six kaggle "$@"
