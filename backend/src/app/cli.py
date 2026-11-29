@@ -12,7 +12,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
-from .agent import chat as agent_chat
+from .agent import available_providers, chat as agent_chat
 from .captioning import available_backends
 from .config import (
     ASK_BACKENDS,
@@ -31,9 +31,8 @@ from .index import (
     get_index,
 )
 from .service import caption_video
+from .utils import VIDEO_EXTS, resolve_video
 from .vlm import ask_at, ask_image, ask_search
-
-VIDEO_EXTS = (".mp4", ".avi", ".mov", ".mkv", ".webm")
 
 console = Console()
 cli = typer.Typer(
@@ -61,21 +60,6 @@ def _list_frames(limit: int = 20) -> list[Path]:
     ]
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return files[:limit]
-
-
-def resolve_video(name_or_path: str) -> Path:
-    """Resolve a full path, relative path, filename, or video stem (e.g. `jojo`)."""
-    raw = Path(name_or_path)
-    candidates = [raw, BACKEND_DIR / raw, DATASET_DIR / raw]
-    if not raw.suffix:
-        candidates.extend(DATASET_DIR / f"{name_or_path}{ext}" for ext in VIDEO_EXTS)
-
-    for candidate in candidates:
-        if candidate.exists() and candidate.is_file():
-            return candidate
-    raise FileNotFoundError(
-        f"video not found: {name_or_path!r} (checked {DATASET_DIR})"
-    )
 
 
 def _prompt_choice(title: str, options: list[str], default: int = 1) -> str:
@@ -333,7 +317,8 @@ def chat(
         None, help="Question for the analyst agent"
     ),
     provider: str = typer.Option(
-        settings.agent_provider, help="Agent provider: groq or ollama"
+        settings.agent_provider,
+        help=f"Agent provider ({', '.join(available_providers())})",
     ),
     model: Optional[str] = typer.Option(None, help="Override the model id"),
     session: str = typer.Option("cli", help="Conversation id for follow-up memory"),

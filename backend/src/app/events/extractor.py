@@ -61,7 +61,7 @@ def extract_events(row: dict[str, Any]) -> list[dict[str, Any]]:
     if not counts:
         return []
 
-    events: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = [] 
     for label, count in sorted(counts.items()):
         events.append(
             {

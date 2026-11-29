@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import mimetypes
 import re
 import uuid
@@ -11,7 +12,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
-from .agent import chat as agent_chat
+from .agent import available_providers, chat as agent_chat
 from .captioning import available_backends
 from .events import get_event_store
 from .config import (
@@ -19,6 +20,7 @@ from .config import (
     BACKEND_DIR,
     CAPTIONS_DIR,
     DATA_DIR,
+    DATASET_DIR,
     DEFAULT_ASK_BACKEND,
     DEFAULT_BACKEND,
     DEFAULT_INDEX_BACKEND,
@@ -41,7 +43,7 @@ from .models import (
     IndexSearchRequest,
 )
 from .service import caption_video
-from .utils import resolve_path
+from .utils import resolve_path, safe_resolve
 from .vlm import ask_at, ask_image, ask_search
 
 
@@ -69,6 +71,7 @@ def models_endpoint() -> dict:
         "embedder_backends": available_embedders(),
         "image_embedder_backends": available_image_embedders(),
         "index_backends": available_index_backends(),
+        "llm_providers": available_providers(),
         "defaults": {
             "caption": DEFAULT_BACKEND,
             "ask": DEFAULT_ASK_BACKEND,
@@ -77,6 +80,7 @@ def models_endpoint() -> dict:
             "image_embedder": settings.default_image_embedder_backend,
             "image_embed_model": settings.default_image_embed_model,
             "index": DEFAULT_INDEX_BACKEND,
+            "llm": settings.agent_provider,
         },
     }
 
@@ -95,14 +99,18 @@ async def upload_video(file: UploadFile = File(...)) -> dict:
     video_id = uuid.uuid4().hex
     raw_stem = Path(file.filename or "upload").stem
     safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_stem).strip("._") or "upload"
-    destination = UPLOADS_DIR / f"{safe_stem}_{video_id[:8]}{suffix}"
+    destination = UPLOADS_DIR / f"{safe_stem}{suffix}"
+    counter = 1
+    while destination.exists():
+        destination = UPLOADS_DIR / f"{safe_stem}_{counter}{suffix}"
+        counter += 1
     with destination.open("wb") as handle:
         while chunk := await file.read(1024 * 1024):
             handle.write(chunk)
     return {
         "video_id": video_id,
         "video_path": str(destination.relative_to(BACKEND_DIR)),
-        "filename": file.filename,
+        "filename": destination.name,
         "size": destination.stat().st_size,
     }
 
@@ -123,7 +131,10 @@ def video_file(name: str) -> FileResponse:
 
 @router.post("/caption/jobs")
 def create_caption_job(req: CaptionJobRequest) -> dict:
-    path = resolve_path(req.video_path, BACKEND_DIR)
+    try:
+        path = safe_resolve(req.video_path, BACKEND_DIR, DATA_DIR, DATASET_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not path.is_file():
         raise HTTPException(status_code=400, detail="video not found on server")
     params = req.model_dump()
@@ -202,15 +213,21 @@ def chat_endpoint(req: ChatRequest) -> dict:
             session_id=req.session_id,
             provider=req.provider,
             model=req.model,
+            vlm_backend=req.vlm_backend,
         )
     except Exception as exc:
+        logging.getLogger(__name__).exception("agent chat failed: %s", exc)
         raise HTTPException(status_code=503, detail=f"agent failed: {exc}") from exc
 
 
 @router.post("/caption")
 def caption_endpoint(req: CaptionRequest) -> dict:
+    try:
+        video_path = safe_resolve(req.video_path, BACKEND_DIR, DATA_DIR, DATASET_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     rows = caption_video(
-        video_path=req.video_path,
+        video_path=video_path,
         interval=req.interval,
         max_frames=req.max_frames,
         backend=req.backend,
@@ -347,9 +364,13 @@ def index_search_endpoint(req: IndexSearchRequest) -> dict:
 
 @router.post("/ask")
 def ask_endpoint(req: AskRequest) -> dict:
+    try:
+        video_path = safe_resolve(req.video_path, BACKEND_DIR, DATA_DIR, DATASET_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if req.timestamp is not None:
         return ask_at(
-            video_path=req.video_path,
+            video_path=video_path,
             question=req.question,
             timestamp=req.timestamp,
             backend=req.backend,
@@ -360,7 +381,7 @@ def ask_endpoint(req: AskRequest) -> dict:
             verify=req.verify,
         )
     return ask_search(
-        video_path=req.video_path,
+        video_path=video_path,
         question=req.question,
         backend=req.backend,
         caption_backend=req.caption_backend,
@@ -375,8 +396,12 @@ def ask_endpoint(req: AskRequest) -> dict:
 
 @router.post("/ask-image")
 def ask_image_endpoint(req: AskImageRequest) -> dict:
+    try:
+        image_path = safe_resolve(req.image_path, BACKEND_DIR, DATA_DIR, DATASET_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return ask_image(
-        image_path=req.image_path,
+        image_path=image_path,
         question=req.question,
         backend=req.backend,
         model_id=req.model_id,

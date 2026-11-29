@@ -42,13 +42,23 @@ def resolve_dtype(name: str | None, default: str) -> torch.dtype:
     return DTYPES[key]
 
 
+def load_pretrained_local_first(cls, model_id: str, **kwargs):
+    """Load from local HF cache without network HEAD checks; download only if missing."""
+    if "local_files_only" in kwargs:
+        return cls.from_pretrained(model_id, **kwargs)
+    try:
+        return cls.from_pretrained(model_id, local_files_only=True, **kwargs)
+    except OSError:
+        return cls.from_pretrained(model_id, **kwargs)
+
+
 def from_pretrained_compat(cls, model_id: str, dtype: torch.dtype, **kwargs):
     """Load weights on both transformers 4.x (`torch_dtype`) and 5.x (`dtype`)."""
     kwargs.setdefault("low_cpu_mem_usage", True)
     try:
-        return cls.from_pretrained(model_id, dtype=dtype, **kwargs)
+        return load_pretrained_local_first(cls, model_id, dtype=dtype, **kwargs)
     except TypeError:
-        return cls.from_pretrained(model_id, torch_dtype=dtype, **kwargs)
+        return load_pretrained_local_first(cls, model_id, torch_dtype=dtype, **kwargs)
 
 
 def move_inputs(inputs, device: str):

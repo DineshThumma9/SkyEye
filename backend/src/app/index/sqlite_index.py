@@ -414,6 +414,13 @@ class SQLiteFrameIndex(FrameIndex):
                 row = self._conn.execute("SELECT COUNT(*) AS n FROM frames").fetchone()
         return int(row["n"])
 
+    def video_counts(self) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT video, COUNT(*) AS n FROM frames GROUP BY video ORDER BY video"
+            ).fetchall()
+        return {row["video"]: int(row["n"]) for row in rows}
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

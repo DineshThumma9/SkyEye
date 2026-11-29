@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Any
 
 from PIL import Image
+
+from ..config import BACKEND_DIR
 
 _DETECTORS: dict[str, "YoloDetector"] = {}
 _LOCK = threading.Lock()
@@ -26,7 +29,12 @@ class YoloDetector:
                 return
             from ultralytics import YOLO
 
-            self._model = YOLO(self.model_id)
+            candidate = Path(self.model_id)
+            if not candidate.is_file() and (BACKEND_DIR / candidate).is_file():
+                resolved = str(BACKEND_DIR / candidate)
+            else:
+                resolved = self.model_id
+            self._model = YOLO(resolved)
 
     def detect(self, image: Image.Image) -> list[dict[str, Any]]:
         """Run object detection on a PIL RGB image."""

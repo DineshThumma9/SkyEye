@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import threading
 from abc import ABC, abstractmethod
 
 import numpy as np
@@ -52,6 +53,14 @@ class OllamaEmbedder(Embedder):
         return _l2_normalize(np.asarray(embeddings, dtype=np.float32))
 
 
+def _load_sentence_transformer(model_id: str):
+    import torch
+    from sentence_transformers import SentenceTransformer
+
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32
+    return SentenceTransformer(model_id, model_kwargs={"torch_dtype": dtype})
+
+
 class HuggingFaceEmbedder(Embedder):
     """Local SentenceTransformer embedder (works on Kaggle and offline)."""
 
@@ -64,15 +73,7 @@ class HuggingFaceEmbedder(Embedder):
 
     def _get_model(self):
         if self._model is None:
-            import torch
-            from sentence_transformers import SentenceTransformer
-
-            dtype = (
-                torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32
-            )
-            self._model = SentenceTransformer(
-                self.model_id, model_kwargs={"torch_dtype": dtype}
-            )
+            self._model = _load_sentence_transformer(self.model_id)
         return self._model
 
     def embed(self, texts: list[str]) -> np.ndarray:
@@ -95,6 +96,7 @@ def available_embedders() -> list[str]:
 
 
 _EMBEDDER_CACHE: dict[tuple[str, str], Embedder] = {}
+_LOCK = threading.Lock()
 
 
 def get_embedder(
@@ -107,9 +109,10 @@ def get_embedder(
             f"unknown embedder {backend!r}; available: {', '.join(available_embedders())}"
         )
     cache_key = (key, model_id or "")
-    if cache_key not in _EMBEDDER_CACHE:
-        _EMBEDDER_CACHE[cache_key] = EMBEDDERS[key](model_id=model_id)
-    return _EMBEDDER_CACHE[cache_key]
+    with _LOCK:
+        if cache_key not in _EMBEDDER_CACHE:
+            _EMBEDDER_CACHE[cache_key] = EMBEDDERS[key](model_id=model_id)
+        return _EMBEDDER_CACHE[cache_key]
 
 
 class ImageEmbedder(ABC):
@@ -164,15 +167,7 @@ class HuggingFaceImageEmbedder(ImageEmbedder):
 
     def _get_model(self):
         if self._model is None:
-            import torch
-            from sentence_transformers import SentenceTransformer
-
-            dtype = (
-                torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32
-            )
-            self._model = SentenceTransformer(
-                self.model_id, model_kwargs={"torch_dtype": dtype}
-            )
+            self._model = _load_sentence_transformer(self.model_id)
         return self._model
 
     def embed_images(self, images: list[Image.Image]) -> np.ndarray:
@@ -211,6 +206,7 @@ def get_image_embedder(
             f"available: {', '.join(available_image_embedders())}"
         )
     cache_key = (key, model_id or "")
-    if cache_key not in _IMAGE_EMBEDDER_CACHE:
-        _IMAGE_EMBEDDER_CACHE[cache_key] = IMAGE_EMBEDDERS[key](model_id=model_id)
-    return _IMAGE_EMBEDDER_CACHE[cache_key]
+    with _LOCK:
+        if cache_key not in _IMAGE_EMBEDDER_CACHE:
+            _IMAGE_EMBEDDER_CACHE[cache_key] = IMAGE_EMBEDDERS[key](model_id=model_id)
+        return _IMAGE_EMBEDDER_CACHE[cache_key]

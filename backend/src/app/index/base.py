@@ -135,6 +135,16 @@ class FrameIndex(ABC):
             end_sec=end_sec,
             zone=zone,
         )
+        if object_label:
+            lbl = object_label.lower()
+            fts_rows = [
+                r for r in fts_rows
+                if lbl in (r.get("caption") or "").lower()
+                or any(
+                    lbl in str(o.get("label", "")).lower()
+                    for o in (r.get("objects") or [])
+                )
+            ]
         vec_rows = (
             self.query_semantic(
                 query_embedding=query_embedding,
@@ -151,14 +161,14 @@ class FrameIndex(ABC):
         )
 
         rrf_k = 60.0
-        scores: dict[int, float] = {}
-        by_id: dict[int, dict[str, Any]] = {}
+        scores: dict[tuple[str, int], float] = {}
+        by_id: dict[tuple[str, int], dict[str, Any]] = {}
         for rank, row in enumerate(fts_rows):
-            fid = int(row["id"])
+            fid = (str(row["video"]), int(row["frame_index"]))
             by_id[fid] = row
             scores[fid] = scores.get(fid, 0.0) + 1.0 / (rrf_k + rank + 1)
         for rank, row in enumerate(vec_rows):
-            fid = int(row["id"])
+            fid = (str(row["video"]), int(row["frame_index"]))
             by_id.setdefault(fid, row)
             if "score" in row:
                 by_id[fid]["vector_score"] = row["score"]
@@ -175,6 +185,15 @@ class FrameIndex(ABC):
     @abstractmethod
     def count(self, video: str | None = None) -> int:
         """Return total indexed frames (optionally filtered by video)."""
+
+    @abstractmethod
+    def video_counts(self) -> dict[str, int]:
+        """Return ``{video_name: indexed_frame_count}`` for all indexed videos.
+
+        Implemented as an aggregation (e.g. ``GROUP BY video``) rather than a
+        capped row scan, so counts stay correct as the index grows past any
+        fixed query limit.
+        """
 
     def close(self) -> None:
         """Release any open connections."""

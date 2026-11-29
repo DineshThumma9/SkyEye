@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import tool
 
-from ..config import BACKEND_DIR, DATA_DIR, DATASET_DIR, settings
+from ..config import DATASET_DIR, settings
 from ..events import get_event_store
 from ..index import get_embedder, get_index
-
-VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
-UPLOADS_DIR = DATA_DIR / "uploads"
+from ..utils import VIDEO_EXTS, resolve_video
 
 
 def _store():
@@ -23,55 +24,19 @@ def _event_store():
     return get_event_store()
 
 
-def _video_path(name: str) -> Path:
-    """Resolve a video filename, stem, or relative path under dataset or uploads."""
-    raw = Path(name).expanduser()
-    candidates = [
-        raw,
-        BACKEND_DIR / raw,
-        DATASET_DIR / raw,
-        DATASET_DIR / "videos" / raw,
-        UPLOADS_DIR / raw,
-    ]
-    if raw.suffix == "":
-        for root in (DATASET_DIR, DATASET_DIR / "videos", UPLOADS_DIR):
-            candidates.extend(root / f"{name}{ext}" for ext in sorted(VIDEO_EXTS))
-
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-
-    matches = sorted(
-        {
-            path
-            for root in (DATASET_DIR, UPLOADS_DIR)
-            if root.exists()
-            for path in root.rglob(f"{raw.name}*")
-            if path.is_file() and path.suffix.lower() in VIDEO_EXTS
-        }
-    )
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        names = ", ".join(p.name for p in matches)
-        raise ValueError(f"ambiguous video name {name!r}; matches: {names}")
-    raise FileNotFoundError(f"video not found: {name!r}")
-
-
 def _indexed_video_counts(store) -> dict[str, int]:
-    """Return {video_name: indexed_frame_count} from the index store."""
-    counts: dict[str, int] = {}
-    for row in store.query_time(limit=5000):
-        video_name = row.get("video")
-        if video_name:
-            counts[video_name] = counts.get(video_name, 0) + 1
-    return counts
+    """Return {video_name: indexed_frame_count} from the index store.
+
+    Delegates to the store's aggregation so the result is not capped by a
+    fixed query limit (the old 5,000-row scan dropped newer videos).
+    """
+    return store.video_counts()
 
 
 def _resolve_video_name(name: str, store) -> str:
     """Resolve a video name against DATASET_DIR or already-indexed videos."""
     try:
-        return _video_path(name).name
+        return resolve_video(name).name
     except FileNotFoundError:
         pass
 
@@ -260,6 +225,12 @@ def find_object(
         return [{"error": f"find_object failed: {exc}"}]
 
 
+_INSPECT_CACHE: OrderedDict[tuple[str, float, str, str], dict[str, Any]] = OrderedDict()
+_INSPECT_LOCK = threading.Lock()
+_INSPECT_CACHE_MAX = 128
+_INSPECT_BACKEND: ContextVar[str | None] = ContextVar("inspect_backend", default=None)
+
+
 @tool
 def inspect_frame(
     video: str,
@@ -270,20 +241,52 @@ def inspect_frame(
 
     Slow (seconds to minutes on CPU). Use only when the indexed caption is
     insufficient or the question needs visual detail that the caption lacks.
+    Call at most once per (video, timestamp).
     `timestamp` accepts seconds (12.5) or mm:ss ("00:12").
     """
     try:
+        from ..utils import parse_timestamp
         from ..vlm import ask_at
 
-        path = _video_path(video)
-        return ask_at(
+        path = resolve_video(video)
+        backend = _INSPECT_BACKEND.get() or settings.agent_inspect_backend
+        ts_sec = round(parse_timestamp(timestamp), 2)
+        cache_key = (
+            path.name,
+            ts_sec,
+            question.strip().lower(),
+            backend,
+        )
+        with _INSPECT_LOCK:
+            cached = _INSPECT_CACHE.get(cache_key)
+            if cached is not None:
+                _INSPECT_CACHE.move_to_end(cache_key)
+                return cached
+
+        print(
+            f"[agent] inspect_frame: video={path.name} ts={timestamp} "
+            f"backend={backend} question={question!r}",
+            flush=True,
+        )
+        res = ask_at(
             video_path=path,
             question=question,
             timestamp=timestamp,
-            backend=settings.agent_inspect_backend,
+            backend=backend,
             max_side=settings.default_max_side,
         )
+        print(
+            f"[agent] inspect_frame done in {res.get('latency_ms', '?')} ms "
+            f"(unclear={res.get('unclear')})",
+            flush=True,
+        )
+        with _INSPECT_LOCK:
+            _INSPECT_CACHE[cache_key] = res
+            if len(_INSPECT_CACHE) > _INSPECT_CACHE_MAX:
+                _INSPECT_CACHE.popitem(last=False)
+        return res
     except Exception as exc:
+        print(f"[agent] inspect_frame failed: {exc}", flush=True)
         return {"error": f"inspect_frame failed: {exc}"}
 
 
@@ -345,6 +348,48 @@ def get_alerts(
         return [{"error": f"get_alerts failed: {exc}"}]
 
 
+_SUMMARY_SAMPLE_SIZE = 12
+_SUMMARY_PAGE_SIZE = 200
+
+
+def _sample_captions(store, video_name: str, total: int) -> list[dict[str, Any]]:
+    """Return evenly-spaced caption samples spanning the whole video.
+
+    Frame positions are derived from the true indexed count and pages are
+    walked in bounded chunks, so a long clip is summarised from start to end
+    without pulling every frame into memory (the old ``[:12]`` of a 30-frame
+    query only ever showed the first seconds).
+    """
+    sample_n = min(_SUMMARY_SAMPLE_SIZE, total)
+    if sample_n <= 0:
+        return []
+    wanted = (
+        {round(i * (total - 1) / (sample_n - 1)) for i in range(sample_n)}
+        if sample_n > 1
+        else {0}
+    )
+
+    sampled: list[dict[str, Any]] = []
+    seen = 0
+    start_sec: float | None = None
+    while seen < total and len(sampled) < sample_n:
+        rows = store.query_time(
+            video=video_name, start_sec=start_sec, limit=_SUMMARY_PAGE_SIZE
+        )
+        if not rows:
+            break
+        for row in rows:
+            if seen in wanted:
+                sampled.append(row)
+            seen += 1
+        # Step just past the last timestamp so the next page never re-reads it.
+        next_start = float(rows[-1]["timestamp_sec"]) + 1e-6
+        if start_sec is not None and next_start <= start_sec:
+            break  # cursor is not advancing; avoid an infinite loop
+        start_sec = next_start
+    return sampled
+
+
 @tool
 def summarize_video(video: str) -> dict[str, Any]:
     """Return compact video-level stats (captions, events, alerts) for summarization.
@@ -354,7 +399,7 @@ def summarize_video(video: str) -> dict[str, Any]:
     try:
         store = _store()
         video_name = _resolve_video_name(video, store)
-        frames = store.query_time(video=video_name, limit=30)
+        total = store.count(video_name)
         events = _event_store().query_events(video=video_name, limit=50)
         alerts = _event_store().query_alerts(video=video_name, limit=20)
         object_counts: dict[str, int] = {}
@@ -364,7 +409,7 @@ def summarize_video(video: str) -> dict[str, Any]:
                 object_counts[lbl] = object_counts.get(lbl, 0) + 1
         return {
             "video": video_name,
-            "indexed_frames": len(frames),
+            "indexed_frames": total,
             "object_counts": object_counts,
             "alerts": [al.get("message") for al in alerts],
             "sample_captions": [
@@ -373,7 +418,7 @@ def summarize_video(video: str) -> dict[str, Any]:
                     "zone": (f.get("telemetry") or {}).get("zone"),
                     "caption": f.get("caption"),
                 }
-                for f in frames[:12]
+                for f in _sample_captions(store, video_name, total)
             ],
         }
     except Exception as exc:

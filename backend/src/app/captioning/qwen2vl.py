@@ -5,7 +5,13 @@ from __future__ import annotations
 import torch
 from PIL import Image
 
-from .base import CaptionResult, Captioner, from_pretrained_compat, move_inputs
+from .base import (
+    CaptionResult,
+    Captioner,
+    from_pretrained_compat,
+    load_pretrained_local_first,
+    move_inputs,
+)
 
 DEFAULT_PROMPT = (
     "Describe this image in one detailed sentence. "
@@ -22,7 +28,7 @@ class Qwen2VLCaptioner(Captioner):
     def load(self) -> None:
         from transformers import AutoProcessor, Qwen2VLForConditionalGeneration
 
-        self.processor = AutoProcessor.from_pretrained(self.model_id)
+        self.processor = load_pretrained_local_first(AutoProcessor, self.model_id)
         self.model = from_pretrained_compat(
             Qwen2VLForConditionalGeneration, self.model_id, self.dtype
         )

@@ -5,7 +5,13 @@ from __future__ import annotations
 import torch
 from PIL import Image
 
-from .base import CaptionResult, Captioner, from_pretrained_compat, move_inputs
+from .base import (
+    CaptionResult,
+    Captioner,
+    from_pretrained_compat,
+    load_pretrained_local_first,
+    move_inputs,
+)
 
 
 class BlipCaptioner(Captioner):
@@ -16,7 +22,7 @@ class BlipCaptioner(Captioner):
     def load(self) -> None:
         from transformers import BlipForConditionalGeneration, BlipProcessor
 
-        self.processor = BlipProcessor.from_pretrained(self.model_id)
+        self.processor = load_pretrained_local_first(BlipProcessor, self.model_id)
         self.model = from_pretrained_compat(
             BlipForConditionalGeneration, self.model_id, self.dtype
         )

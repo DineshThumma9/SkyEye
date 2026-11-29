@@ -125,8 +125,10 @@ class JobManager:
             job.subscribers = [(lp, q) for lp, q in job.subscribers if q is not queue]
 
     def cancel(self, job: Job) -> None:
-        job.cancel_event.set()
-        if job.status == "queued":
+        with self._lock:
+            already_started = job.status == "running"
+            job.cancel_event.set()
+        if not already_started:
             self.emit(
                 job,
                 "status",
@@ -134,7 +136,11 @@ class JobManager:
             )
 
     def _run(self, job: Job) -> None:
-        job.status = "running"
+        # Guard the status transition and bail early if cancel() already fired.
+        with self._lock:
+            if job.cancel_event.is_set():
+                return  # cancel() already emitted "cancelled"; nothing to do
+            job.status = "running"
         self.emit(
             job, "status", {"stage": "starting", "message": "Starting caption job", "detail": {}}
         )
@@ -156,12 +162,17 @@ class JobManager:
                     },
                 )
         except Exception as exc:
-            job.status = "error"
             job.error = str(exc)
+            # Emit as "status" so emit() updates job.stage → "error" via its
+            # existing handler (emitting "error" type left job.stage stuck).
             self.emit(
                 job,
-                "error",
-                {"message": f"Captioning failed: {exc}", "detail": {"error": str(exc)}},
+                "status",
+                {
+                    "stage": "error",
+                    "message": f"Captioning failed: {exc}",
+                    "detail": {"error": str(exc)},
+                },
             )
 
 

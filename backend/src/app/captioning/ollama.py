@@ -27,6 +27,7 @@ class OllamaCaptioner(Captioner):
         import ollama
 
         self._client = ollama
+        self.model = ollama
 
     def _run(
         self,

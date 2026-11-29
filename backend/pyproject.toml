@@ -31,6 +31,10 @@ dependencies = [
     "typer>=0.29.3",
     "uvicorn>=0.55.0",
     "ultralytics>=8.4.220",
+    "langchain-cerebras>=0.8.2",
+    "langchain-openai>=1.8.5",
+    "langchain-google-genai>=4.5.3",
+    "langchain-cloudflare>=0.4.4",
 ]
 
 [project.scripts]

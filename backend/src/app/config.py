@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .captioning import BACKENDS
@@ -35,17 +36,61 @@ class Settings(BaseSettings):
     default_min_gap_sec: float = 0.5
     default_motion_check_every: int = 2
     default_detect: bool = True
-    default_detect_model: str = "yolov8n.pt"
-    default_detect_conf: float = 0.35
+    default_detect_model: str = "models/yolov8s-visdrone.pt"
+    default_detect_conf: float = 0.50
 
     # Analyst agent (LangChain). Groq is the fast default; Ollama is local.
-    agent_provider: str = "groq"
-    agent_model: str | None = None
+    agent_provider: str = Field(
+        default="groq",
+        validation_alias=AliasChoices("agent_provider", "llm_provider"),
+    )
+    agent_model: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("agent_model", "llm_model"),
+    )
     agent_temperature: float = 0.0
-    agent_ollama_url: str = "http://localhost:11434"
+    agent_ollama_url: str = Field(
+        default="http://localhost:11434",
+        validation_alias=AliasChoices("agent_ollama_url", "ollama_base_url"),
+    )
     agent_inspect_backend: str = "smolvlm"
-    agent_recursion_limit: int = 12
+    agent_recursion_limit: int = 16
+
+    llm_timeout: float = 60.0
+    llm_max_tokens: int = 2048
+
+    groq_model: str = "openai/gpt-oss-120b"
+    ollama_model: str = "gemma4:e4b"
+    nvidia_model: str | None = None
+    openrouter_model: str | None = None
+    cerebras_model: str | None = None
+    mistral_model: str | None = None
+    gemini_model: str | None = None
+    huggingface_model: str | None = None
+    cloudflare_model: str | None = None
+
     groq_api_key: str | None = None
+    nvidia_api_key: str | None = None
+    openrouter_api_key: str | None = None
+    cerebras_api_key: str | None = None
+    mistral_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("mistral_api_key", "mistralai_api_key"),
+    )
+    gemini_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("gemini_api_key", "google_api_key"),
+    )
+    huggingface_api_key: str | None = None
+    cloudflare_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("cloudflare_api_key", "cloudfare_api_key"),
+    )
+    cloudflare_account_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("cloudflare_account_id", "cloudfare_worker_id"),
+    )
+    ollama_api_key: str | None = None
 
 
 settings = Settings()

@@ -6,83 +6,46 @@ import threading
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import ClearToolUsesEdit, ContextEditingMiddleware
 from langgraph.checkpoint.memory import InMemorySaver
 
 from ..config import settings
+from .models import build_model, normalize_provider, resolve_model_name
 from .prompts import SYSTEM_PROMPT
-from .tools import TOOLS
+from .tools import TOOLS, _INSPECT_BACKEND
 
-_DEFAULT_MODELS = {
-    "groq": "openai/gpt-oss-120b",
-    "ollama": "gemma4:e4b",
-}
 
 _AGENTS: dict[tuple[str, str], Any] = {}
+_CHECKPOINTER = InMemorySaver()
 _LOCK = threading.Lock()
-
-
-def _normalize_provider(provider: str | None) -> str:
-    value = (provider or settings.agent_provider).strip().lower()
-    return "ollama" if value == "local" else value
-
-
-def _model_id(provider: str, model: str | None) -> str:
-    if model:
-        return model
-    if settings.agent_model:
-        return settings.agent_model
-    if provider not in _DEFAULT_MODELS:
-        raise ValueError(
-            f"unknown agent provider {provider!r}; use 'groq' or 'ollama'"
-        )
-    return _DEFAULT_MODELS[provider]
-
-
-def _build_model(provider: str, model: str | None):
-    model_id = _model_id(provider, model)
-    if provider == "groq":
-        from langchain_groq import ChatGroq
-
-        if not settings.groq_api_key:
-            raise RuntimeError("GROQ_API_KEY is not set in backend/.env")
-        return ChatGroq(
-            model=model_id,
-            api_key=settings.groq_api_key,
-            temperature=settings.agent_temperature,
-        )
-    if provider == "ollama":
-        from langchain_ollama import ChatOllama
-
-        return ChatOllama(
-            model=model_id,
-            base_url=settings.agent_ollama_url,
-            temperature=settings.agent_temperature,
-        )
-    raise ValueError(
-        f"unknown agent provider {provider!r}; use 'groq' or 'ollama'"
-    )
 
 
 def get_agent(provider: str | None = None, model: str | None = None):
     """Build (and cache) one tool-calling agent per provider/model pair."""
-    provider = _normalize_provider(provider)
-    key = (provider, _model_id(provider, model))
+    provider = normalize_provider(provider)
+    key = (provider, resolve_model_name(provider, model))
     with _LOCK:
         if key not in _AGENTS:
             _AGENTS[key] = create_agent(
-                model=_build_model(provider, model),
+                model=build_model(provider, model),
                 tools=TOOLS,
                 system_prompt=SYSTEM_PROMPT,
-                checkpointer=InMemorySaver(),
+                middleware=[
+                    ContextEditingMiddleware(
+                        edits=[ClearToolUsesEdit(trigger=4000, keep=3)],
+                        token_count_method="approximate",
+                    )
+                ],
+                checkpointer=_CHECKPOINTER,
                 name="skyeye_analyst",
             )
         return _AGENTS[key]
 
 
 def reset_agent(provider: str | None = None, model: str | None = None) -> None:
-    provider = _normalize_provider(provider)
+    provider = normalize_provider(provider)
     with _LOCK:
-        _AGENTS.pop((provider, _model_id(provider, model)), None)
+        _AGENTS.pop((provider, resolve_model_name(provider, model)), None)
 
 
 def _text(content: Any) -> str:
@@ -104,17 +67,22 @@ def chat(
     session_id: str = "default",
     provider: str | None = None,
     model: str | None = None,
+    vlm_backend: str | None = None,
 ) -> dict[str, Any]:
     """Run one user turn through the agent and return the final answer."""
-    provider = _normalize_provider(provider)
+    provider = normalize_provider(provider)
     agent = get_agent(provider=provider, model=model)
-    result = agent.invoke(
-        {"messages": [{"role": "user", "content": message}]},
-        config={
-            "configurable": {"thread_id": session_id},
-            "recursion_limit": settings.agent_recursion_limit,
-        },
-    )
+    token = _INSPECT_BACKEND.set(vlm_backend)
+    try:
+        result = agent.invoke(
+            {"messages": [{"role": "user", "content": message}]},
+            config={
+                "configurable": {"thread_id": session_id},
+                "recursion_limit": settings.agent_recursion_limit,
+            },
+        )
+    finally:
+        _INSPECT_BACKEND.reset(token)
     messages = result["messages"]
     final = messages[-1]
 
@@ -129,7 +97,7 @@ def chat(
         "answer": _text(final.content),
         "session_id": session_id,
         "provider": provider,
-        "model": _model_id(provider, model),
+        "model": resolve_model_name(provider, model),
         "tool_calls": tool_calls,
         "message_count": len(messages),
     }

@@ -35,6 +35,9 @@ def _ask_pil_image(
     verify: bool = False,
 ) -> dict:
     """Run a Q&A VLM on an RGB image, with optional Florence-2 <OD> verification."""
+    import torch
+
+    torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
     captioner = get_captioner(backend, model_id, dtype)
     if not captioner.supports_ask:
         raise ValueError(
@@ -43,9 +46,11 @@ def _ask_pil_image(
         )
 
     prompt = point_prompt(timestamp_label, question)
+    print(f"[vlm] running {backend} on {timestamp_label}...", flush=True)
     started = time.perf_counter()
     result = captioner.ask(image, prompt, max_new_tokens)
     latency_ms = (time.perf_counter() - started) * 1000
+    print(f"[vlm] {backend} finished in {latency_ms:.0f} ms", flush=True)
     parsed = parse_answer(result.caption)
 
     payload = {

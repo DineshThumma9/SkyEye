@@ -205,12 +205,10 @@ class LanceDBFrameIndex(FrameIndex):
 
         with self._lock:
             # delete existing row for this (video, frame_index) then insert
-            try:
-                self._tbl.delete(
-                    f"video = '{record.video}' AND frame_index = {record.frame_index}"
-                )
-            except Exception:
-                pass
+            safe_video = record.video.replace("'", "''")
+            self._tbl.delete(
+                f"video = '{safe_video}' AND frame_index = {record.frame_index}"
+            )
             self._tbl.add([row])
             self._fts_dirty = True
 
@@ -324,6 +322,12 @@ class LanceDBFrameIndex(FrameIndex):
             q_vec = q_vec / norm
 
         pred = self._apply_filters(video, start_sec, end_sec, zone)
+        if object_label:
+            safe_lbl = object_label.replace("'", "''").lower()
+            obj_pred = (
+                f"(lower(caption) LIKE '%{safe_lbl}%' OR lower(objects_json) LIKE '%{safe_lbl}%')"
+            )
+            pred = f"{pred} AND {obj_pred}" if pred else obj_pred
 
         with self._lock:
             q = self._tbl.search(q_vec.tolist(), vector_column_name=vec_col).limit(top_k * 3)
@@ -366,17 +370,17 @@ class LanceDBFrameIndex(FrameIndex):
                 rows = q.to_list()
             except Exception:
                 # FTS index not ready or no results — fall back to LIKE scan
+                # NOTE: outer `with self._lock` already holds; no re-acquire here.
                 safe_q = query.replace("'", "''").lower()
                 clauses = [f"lower(fts_text) LIKE '%{safe_q}%'"]
                 if pred:
                     clauses.insert(0, pred)
-                with self._lock:
-                    rows = (
-                        self._tbl.search()
-                        .where(" AND ".join(clauses), prefilter=True)
-                        .limit(top_k)
-                        .to_list()
-                    )
+                rows = (
+                    self._tbl.search()
+                    .where(" AND ".join(clauses), prefilter=True)
+                    .limit(top_k)
+                    .to_list()
+                )
 
         results: list[dict[str, Any]] = []
         for i, r in enumerate(rows):
@@ -397,6 +401,19 @@ class LanceDBFrameIndex(FrameIndex):
                     .to_list()
                 )
             return self._tbl.count_rows()
+
+    def video_counts(self) -> dict[str, int]:
+        with self._lock:
+            total = self._tbl.count_rows()
+            if not total:
+                return {}
+            rows = self._tbl.search().limit(total).to_list()
+        counts: dict[str, int] = {}
+        for row in rows:
+            video = row.get("video")
+            if video:
+                counts[video] = counts.get(video, 0) + 1
+        return dict(sorted(counts.items()))
 
     def close(self) -> None:
         # LanceDB connections are file-based; nothing to explicitly close

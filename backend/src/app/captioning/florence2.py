@@ -7,7 +7,13 @@ import json
 import torch
 from PIL import Image
 
-from .base import CaptionResult, Captioner, from_pretrained_compat, move_inputs
+from .base import (
+    CaptionResult,
+    Captioner,
+    from_pretrained_compat,
+    load_pretrained_local_first,
+    move_inputs,
+)
 
 DEFAULT_TASK = "<MORE_DETAILED_CAPTION>"
 
@@ -36,8 +42,8 @@ class Florence2Captioner(Captioner):
     def load(self) -> None:
         from transformers import AutoModelForCausalLM, AutoProcessor
 
-        self.processor = AutoProcessor.from_pretrained(
-            self.model_id, trust_remote_code=True
+        self.processor = load_pretrained_local_first(
+            AutoProcessor, self.model_id, trust_remote_code=True
         )
         self.model = from_pretrained_compat(
             AutoModelForCausalLM,

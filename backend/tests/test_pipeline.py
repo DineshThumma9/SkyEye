@@ -245,6 +245,23 @@ class PipelineTests(unittest.TestCase):
                 )
                 self.assertEqual(search_resp.status_code, 200)
                 self.assertEqual(search_resp.json()["count"], 1)
+
+                with tempfile.TemporaryDirectory() as upload_tmp:
+                    with (
+                        patch.object(router_mod, "BACKEND_DIR", Path(upload_tmp)),
+                        patch.object(router_mod, "UPLOADS_DIR", Path(upload_tmp) / "uploads"),
+                    ):
+                        r1 = client.post("/videos/upload", files={"file": ("clip.mp4", b"a", "video/mp4")})
+                        r2 = client.post("/videos/upload", files={"file": ("clip.mp4", b"b", "video/mp4")})
+                        r3 = client.post("/videos/upload", files={"file": ("clip.mp4", b"c", "video/mp4")})
+                        self.assertEqual(r1.json()["filename"], "clip.mp4")
+                        self.assertEqual(r2.json()["filename"], "clip_1.mp4")
+                        self.assertEqual(r3.json()["filename"], "clip_2.mp4")
+
+                        f_resp = client.get("/videos/file", params={"name": "clip.mp4"})
+                        self.assertEqual(f_resp.status_code, 200)
+                        missing_resp = client.get("/videos/file", params={"name": "missing.mp4"})
+                        self.assertEqual(missing_resp.status_code, 404)
         finally:
             index.close()
 
@@ -300,6 +317,77 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(len(no_hit), 1)
                 self.assertIn("message", no_hit[0])
         finally:
+            index.close()
+
+    def test_video_counts_and_full_video_summaries(self) -> None:
+        from app.agent import tools as agent_tools
+        from app.events import EventStore
+
+        index = SQLiteFrameIndex(":memory:")
+        event_store = EventStore(":memory:")
+        try:
+            frames = [
+                FrameRecord(
+                    video="long_clip.mp4",
+                    frame_index=i,
+                    timestamp_sec=float(i),
+                    timestamp=f"00:00:{i:02d}.00",
+                    caption=f"caption at t={i}",
+                    backend="dummy",
+                    model="dummy",
+                )
+                for i in range(45)
+            ]
+            frames.extend(
+                FrameRecord(
+                    video="short_clip.mp4",
+                    frame_index=i,
+                    timestamp_sec=float(i),
+                    timestamp=f"00:00:{i:02d}.00",
+                    caption=f"short caption {i}",
+                    backend="dummy",
+                    model="dummy",
+                )
+                for i in range(3)
+            )
+            index.upsert_frames(frames)
+
+            self.assertEqual(
+                index.video_counts(), {"long_clip.mp4": 45, "short_clip.mp4": 3}
+            )
+
+            class _CappedQueryStore:
+                """Force every query_time call down to one row to catch row-scan regressions."""
+
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def query_time(self, **kwargs):
+                    return self._inner.query_time(**{**kwargs, "limit": 1})
+
+                def video_counts(self):
+                    return self._inner.video_counts()
+
+                def count(self, video=None):
+                    return self._inner.count(video)
+
+            with (
+                patch.object(agent_tools, "_store", return_value=_CappedQueryStore(index)),
+                patch.object(agent_tools, "_event_store", return_value=event_store),
+            ):
+                listed = agent_tools.list_videos.invoke({})
+                by_name = {row["video"]: row["indexed_frames"] for row in listed}
+                self.assertEqual(by_name["long_clip.mp4"], 45)
+                self.assertEqual(by_name["short_clip.mp4"], 3)
+
+                summary = agent_tools.summarize_video.invoke({"video": "long_clip.mp4"})
+                self.assertEqual(summary["indexed_frames"], 45)
+                captions = [c["caption"] for c in summary["sample_captions"]]
+                self.assertEqual(len(captions), 12)
+                self.assertIn("caption at t=0", captions)
+                self.assertIn("caption at t=44", captions)
+        finally:
+            event_store.close()
             index.close()
 
     def test_optional_yolo_detection_in_caption_loop(self) -> None:
@@ -440,6 +528,194 @@ class PipelineTests(unittest.TestCase):
         finally:
             store.close()
             index.close()
+
+    def test_ollama_load_sets_model_and_shared_helpers(self) -> None:
+        from app.captioning.ollama import OllamaCaptioner
+        from app.models import CaptionJobRequest, CaptionRequest
+        from app.utils import resolve_video
+
+        cap = OllamaCaptioner()
+        self.assertIsNone(cap.model)
+        cap.ensure_loaded()
+        self.assertIsNotNone(cap.model)
+        cap.ensure_loaded()
+
+        self.assertTrue(issubclass(CaptionRequest, CaptionJobRequest))
+        self.assertEqual(resolve_video("jojo").name, "jojo.mp4")
+
+    def test_agent_provider_registry_and_build(self) -> None:
+        from app.agent.models import (
+            available_providers,
+            build_model,
+            normalize_provider,
+            resolve_model_name,
+        )
+
+        providers = available_providers()
+        for name in ("groq", "ollama", "nvidia", "openrouter", "cerebras", "mistral", "gemini", "huggingface", "cloudflare"):
+            self.assertIn(name, providers)
+
+        self.assertEqual(normalize_provider("local"), "ollama")
+        self.assertEqual(resolve_model_name("cerebras", "llama-3.3-70b"), "llama-3.3-70b")
+        with self.assertRaises(ValueError):
+            build_model("unknown-provider")
+
+        ollama_llm = build_model("ollama", "gemma4:e4b")
+        self.assertEqual(ollama_llm.model, "gemma4:e4b")
+
+    def test_lancedb_index_and_hybrid_no_deadlock(self) -> None:
+        from app.index.lancedb_index import LanceDBFrameIndex
+
+        with tempfile.TemporaryDirectory() as tmp:
+            idx = LanceDBFrameIndex(db_path=Path(tmp) / "lance", vec_dim=3)
+            try:
+                idx.upsert_frame(
+                    FrameRecord(
+                        video="clip_a.mp4",
+                        frame_index=0,
+                        timestamp_sec=0.0,
+                        timestamp="00:00:00.00",
+                        caption="White truck parked near gate",
+                        backend="dummy",
+                        model="dummy",
+                        objects=[{"label": "truck", "bbox": [0, 0, 10, 10]}],
+                        embedding=[1.0, 0.0, 0.0],
+                    )
+                )
+                # Same frame_index=0 in a second video, plus apostrophe in filename
+                idx.upsert_frame(
+                    FrameRecord(
+                        video="bob's_clip.mp4",
+                        frame_index=0,
+                        timestamp_sec=0.0,
+                        timestamp="00:00:00.00",
+                        caption="Person walking near fence",
+                        backend="dummy",
+                        model="dummy",
+                        objects=[{"label": "person", "bbox": [0, 0, 10, 10]}],
+                        embedding=[0.0, 1.0, 0.0],
+                    )
+                )
+                self.assertEqual(idx.count(), 2)
+                self.assertEqual(idx.count("bob's_clip.mp4"), 1)
+                self.assertEqual(len(idx.query_object("truck")), 1)
+                self.assertEqual(len(idx.query_time(video="clip_a.mp4")), 1)
+
+                # Semantic search filtered by object_label must not return unrelated video
+                sem = idx.query_semantic([0.0, 1.0, 0.0], top_k=5, object_label="truck")
+                self.assertEqual([r["video"] for r in sem], ["clip_a.mp4"])
+
+                # Force FTS exception to verify fallback LIKE scan does not deadlock
+                with patch.object(idx._tbl, "search", side_effect=[RuntimeError("fts"), idx._tbl.search()]):
+                    fts = idx.query_fts("truck", top_k=5)
+                self.assertEqual(len(fts), 1)
+
+                # Hybrid across both videos with colliding frame_index=0
+                hybrid = idx.query_hybrid("truck person", query_embedding=[0.7, 0.7, 0.0], top_k=5)
+                self.assertEqual({r["video"] for r in hybrid}, {"clip_a.mp4", "bob's_clip.mp4"})
+            finally:
+                idx.close()
+
+    def test_job_manager_cancel_conflict_and_error(self) -> None:
+        import threading
+        from app.jobs import JobConflict, JobManager
+
+        jm = JobManager()
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_caption(**kwargs):
+            started.set()
+            release.wait(timeout=2.0)
+            return []
+
+        with patch("app.jobs.caption_video", side_effect=slow_caption):
+            job1 = jm.create({"video_path": "x.mp4"})
+            self.assertTrue(started.wait(timeout=2.0))
+            with self.assertRaises(JobConflict):
+                jm.create({"video_path": "y.mp4"})
+            release.set()
+            # Wait for job1 to finish
+            for _ in range(50):
+                if job1.status == "done":
+                    break
+                threading.Event().wait(0.02)
+            self.assertEqual(job1.status, "done")
+
+        with patch("app.jobs.caption_video", side_effect=RuntimeError("boom")):
+            job2 = jm.create({"video_path": "z.mp4"})
+            for _ in range(50):
+                if job2.status == "error":
+                    break
+                threading.Event().wait(0.02)
+            self.assertEqual(job2.status, "error")
+            self.assertEqual(job2.error, "boom")
+
+    def test_vlm_parse_answer_and_frame_store(self) -> None:
+        from app.vlm.answer import parse_answer
+        from app.vlm.ask import ask_at
+        from app.vlm.frames import FrameStore
+
+        parsed = parse_answer('prefix {"answer": "2 cars", "evidence": "white sedan", "confidence": 0.9, "unclear": "false"}')
+        self.assertTrue(parsed.parsed)
+        self.assertEqual(parsed.answer, "2 cars")
+        self.assertEqual(parsed.evidence, ["white sedan"])
+        self.assertFalse(parsed.unclear)
+
+        fallback = parse_answer("plain text response")
+        self.assertFalse(fallback.parsed)
+        self.assertEqual(fallback.answer, "plain text response")
+
+        class _DummyAskVLM:
+            name = "dummy-vlm"
+            supports_ask = True
+
+            def ask(self, image, prompt, max_new_tokens=None):
+                return CaptionResult(
+                    caption='{"answer": "1 truck", "evidence": ["red truck"], "confidence": 0.85, "unclear": false}',
+                    backend="dummy-vlm",
+                    model="dummy-vlm-1",
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            video_path = tmp_dir / "v.mp4"
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            writer = cv2.VideoWriter(str(video_path), fourcc, 10.0, (64, 48))
+            for _ in range(5):
+                writer.write(np.zeros((48, 64, 3), dtype=np.uint8))
+            writer.release()
+
+            store = FrameStore(video_path, root=tmp_dir / "frames")
+            ref = store.resolve(0.2)
+            self.assertTrue(ref.path.exists())
+
+            with (
+                patch("app.vlm.ask.get_frame_store", return_value=store),
+                patch("app.vlm.ask.get_captioner", return_value=_DummyAskVLM()),
+            ):
+                res = ask_at(video_path, "What is here?", 0.2, backend="dummy-vlm")
+            self.assertEqual(res["answer"], "1 truck")
+            self.assertTrue(res["parsed"])
+
+    def test_agent_chat_and_shared_checkpointer(self) -> None:
+        from types import SimpleNamespace
+        from app.agent import agent as agent_mod
+
+        fake_msg = SimpleNamespace(
+            content="There is 1 truck.",
+            tool_calls=[{"name": "find_object", "args": {"label": "truck"}}],
+        )
+
+        class _FakeGraph:
+            def invoke(self, payload, config):
+                return {"messages": [fake_msg]}
+
+        with patch.object(agent_mod, "get_agent", return_value=_FakeGraph()):
+            out = agent_mod.chat("Any trucks?", session_id="s1", provider="cerebras", model="llama-3.3-70b")
+        self.assertEqual(out["answer"], "There is 1 truck.")
+        self.assertEqual(out["provider"], "cerebras")
+        self.assertEqual(out["tool_calls"][0]["name"], "find_object")
 
 
 if __name__ == "__main__":
