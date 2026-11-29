@@ -89,7 +89,8 @@ export function DashboardView() {
                       {formatTimestamp(c.timestamp)}
                     </span>
                     <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                      {c.model} · {Math.round(c.confidence * 100)}%
+                      {c.model}
+                  {c.confidence !== null && ` · ${Math.round(c.confidence * 100)}%`}
                     </span>
                   </div>
                   <p className="mt-1 text-sm text-muted-foreground">{c.caption}</p>

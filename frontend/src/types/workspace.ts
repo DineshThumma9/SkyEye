@@ -26,7 +26,8 @@ export interface CaptionEvent {
   model: string
   caption: string
   objects: string[]
-  confidence: number
+  /** Null when the backend does not report a confidence score. */
+  confidence: number | null
 }
 
 export interface QueryItem {
@@ -34,6 +35,7 @@ export interface QueryItem {
   timestamp: number
   question: string
   answer: string
+  steps?: string[]
   vlmModel: string
   llmModel: string
   createdAt: string

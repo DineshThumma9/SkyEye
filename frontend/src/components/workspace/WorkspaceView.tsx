@@ -1,4 +1,5 @@
 import { useAppStore } from '@/store/useAppStore'
+import { PipelineStatusBanner } from './PipelineStatusBanner'
 import { QueryBar } from './QueryBar'
 import { ResponsePanel } from './ResponsePanel'
 import { VideoDropzone } from './VideoDropzone'
@@ -10,6 +11,7 @@ export function WorkspaceView() {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
       {videoUrl ? <VideoPlayer /> : <VideoDropzone />}
+      <PipelineStatusBanner />
       <ResponsePanel />
       <QueryBar />
     </div>

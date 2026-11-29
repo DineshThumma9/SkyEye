@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Loader2, Moon, Play, Sun } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -8,6 +9,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { MODEL_OPTIONS } from '@/data/mockPipeline'
+import { cn } from '@/lib/utils'
+import type { ModelOptions } from '@/lib/api'
 import { useAppStore } from '@/store/useAppStore'
 import type { ModelSlot } from '@/types/workspace'
 
@@ -19,8 +22,16 @@ export function TopBar() {
   const theme = useAppStore((s) => s.theme)
   const toggleTheme = useAppStore((s) => s.toggleTheme)
   const isRunning = useAppStore((s) => s.isRunning)
-  const runMockStream = useAppStore((s) => s.runMockStream)
-  const videoUrl = useAppStore((s) => s.videoUrl)
+  const startPipeline = useAppStore((s) => s.startPipeline)
+  const serverVideo = useAppStore((s) => s.serverVideo)
+  const isUploading = useAppStore((s) => s.isUploading)
+  const backendStatus = useAppStore((s) => s.backendStatus)
+  const modelOptions = useAppStore((s) => s.modelOptions)
+  const loadBackendModels = useAppStore((s) => s.loadBackendModels)
+
+  useEffect(() => {
+    void loadBackendModels()
+  }, [loadBackendModels])
 
   return (
     <header className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-4 py-2">
@@ -32,8 +43,32 @@ export function TopBar() {
 
       {/* 4 model selectors grouped right next to Run, matching the Figma layout */}
       <div className="flex flex-wrap items-center gap-2">
+        <span
+          role="status"
+          aria-label={`Backend ${backendStatus}`}
+          title={
+            backendStatus === 'online'
+              ? 'Backend connected'
+              : backendStatus === 'offline'
+                ? 'Backend offline — showing fallback models'
+                : 'Connecting to backend'
+          }
+          className={cn(
+            'h-1.5 w-1.5 shrink-0 rounded-full',
+            backendStatus === 'online'
+              ? 'bg-emerald-500'
+              : backendStatus === 'offline'
+                ? 'bg-amber-500'
+                : 'bg-muted-foreground',
+          )}
+        />
         {MODEL_SLOTS.map((slot) => {
           const config = MODEL_OPTIONS[slot]
+          // LLM stays local until the agent is wired; other slots come from the backend.
+          const options =
+            slot === 'llm'
+              ? config.options
+              : ((modelOptions as ModelOptions | null)?.[slot] ?? config.options)
           return (
             <Select
               key={slot}
@@ -46,7 +81,7 @@ export function TopBar() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {config.options.map((opt) => (
+                {options.map((opt) => (
                   <SelectItem key={opt} value={opt}>
                     {opt}
                   </SelectItem>
@@ -58,9 +93,15 @@ export function TopBar() {
 
         <Button
           size="sm"
-          onClick={runMockStream}
-          disabled={isRunning || !videoUrl}
-          title={videoUrl ? 'Run caption and embedding stream' : 'Load a video first'}
+          onClick={() => void startPipeline()}
+          disabled={isRunning || isUploading || !serverVideo}
+          title={
+            serverVideo
+              ? 'Run caption and embedding stream on the backend'
+              : isUploading
+                ? 'Uploading video…'
+                : 'Load a video first'
+          }
           className="h-8 px-4"
         >
           {isRunning ? (

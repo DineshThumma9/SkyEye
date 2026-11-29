@@ -45,7 +45,7 @@ export function VideoDropzone() {
       }}
       aria-label="Upload or drop a video file"
       className={cn(
-        'flex min-h-[320px] w-full flex-col items-center justify-center rounded-xl border bg-card p-6 text-center transition-colors duration-150 cursor-pointer',
+        'flex min-h-[320px] w-full flex-1 flex-col items-center justify-center rounded-xl border bg-card p-6 text-center transition-colors duration-150 cursor-pointer',
         isDragging ? 'border-foreground bg-accent/60' : 'border-border hover:bg-accent/30',
       )}
     >
