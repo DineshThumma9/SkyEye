@@ -1,10 +1,13 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { MODEL_OPTIONS } from '@/data/mockPipeline'
 import {
   askAgent,
   cancelCaptionJob,
+  fetchAlerts,
   fetchBackendModels,
+  fetchEvents,
+  fetchIndexedFrames,
+  fetchVideoBlob,
   startCaptionJob,
   subscribeToJob,
   uploadVideo,
@@ -15,10 +18,13 @@ import {
 } from '@/lib/api'
 import type {
   CaptionEvent,
+  IndexedFrame,
   ModelConfig,
   ModelSlot,
   QueryItem,
   ResponseTab,
+  SecurityAlert,
+  SecurityEvent,
   SidebarView,
   ThemeMode,
   VideoMeta,
@@ -76,9 +82,20 @@ interface AppState {
   isQuerying: boolean
   pendingQueryId: string | null
   querySteps: string[]
+  events: SecurityEvent[]
+  alerts: SecurityAlert[]
+  latestAlert: SecurityAlert | null
+  indexedFrames: IndexedFrame[]
+  securityLoading: boolean
+  toast: { id: string; message: string } | null
+  queryOrder: 'chronological'
 
   // Actions
+  showToast: (message: string) => void
+  dismissToast: () => void
   loadBackendModels: () => Promise<void>
+  loadSecurityData: () => Promise<void>
+  previewVideo: (name: string) => Promise<void>
   toggleTheme: () => void
   setSidebarCollapsed: (collapsed: boolean) => void
   toggleSidebar: () => void
@@ -110,13 +127,20 @@ type PersistedState = Pick<
   | 'responseCollapsed'
   | 'captions'
   | 'queries'
+  | 'queryOrder'
 >
 
 let unsubscribeJob: (() => void) | null = null
+let securityRefreshTimer: number | null = null
+let toastTimerId: number | null = null
 
 function closeJobStream() {
   unsubscribeJob?.()
   unsubscribeJob = null
+  if (securityRefreshTimer !== null) {
+    window.clearInterval(securityRefreshTimer)
+    securityRefreshTimer = null
+  }
 }
 
 function objectsFrom(value: unknown): string[] {
@@ -143,7 +167,7 @@ export const useAppStore = create<AppState>()(
         blip: 'BLIP-2',
         vlm: 'Qwen2.5-VL-7B',
         embedder: 'nomic-embed-text',
-        llm: 'Groq · gpt-oss-120b',
+        llm: 'groq',
       },
       activeTab: 'response',
       videoCollapsed: false,
@@ -170,6 +194,31 @@ export const useAppStore = create<AppState>()(
       isQuerying: false,
       pendingQueryId: null,
       querySteps: [],
+      events: [],
+      alerts: [],
+      latestAlert: null,
+      indexedFrames: [],
+      securityLoading: false,
+      toast: null,
+      queryOrder: 'chronological',
+
+      showToast: (message) => {
+        if (toastTimerId !== null) window.clearTimeout(toastTimerId)
+        const id = crypto.randomUUID()
+        set({ toast: { id, message } })
+        toastTimerId = window.setTimeout(() => {
+          set((state) =>
+            state.toast?.id === id ? { toast: null } : state,
+          )
+          toastTimerId = null
+        }, 4000)
+      },
+
+      dismissToast: () => {
+        if (toastTimerId !== null) window.clearTimeout(toastTimerId)
+        toastTimerId = null
+        set({ toast: null })
+      },
 
       loadBackendModels: async () => {
         set({ backendStatus: 'connecting' })
@@ -179,6 +228,7 @@ export const useAppStore = create<AppState>()(
             blip: models.caption_backends,
             vlm: models.ask_backends,
             embedder: models.embedder_backends,
+            llm: models.llm_providers,
           }
           set((state) => {
             const pick = (value: string, list: string[], fallback: string) =>
@@ -196,16 +246,66 @@ export const useAppStore = create<AppState>()(
                   options.embedder,
                   models.defaults.embedder,
                 ),
-                llm: pick(
-                  state.models.llm,
-                  MODEL_OPTIONS.llm.options,
-                  MODEL_OPTIONS.llm.options[0],
-                ),
+                llm: pick(state.models.llm, options.llm, models.defaults.llm),
               },
             }
           })
         } catch {
           set({ backendStatus: 'offline' })
+        }
+      },
+
+      loadSecurityData: async () => {
+        set({ securityLoading: true })
+        try {
+          const [eventData, alertData, frameData] = await Promise.all([
+            fetchEvents({ limit: 500 }),
+            fetchAlerts({ limit: 500 }),
+            fetchIndexedFrames({ limit: 1000 }),
+          ])
+          set({
+            events: eventData.events,
+            alerts: alertData.alerts,
+            indexedFrames: frameData.frames,
+            securityLoading: false,
+          })
+        } catch {
+          set({ securityLoading: false })
+        }
+      },
+
+      previewVideo: async (name) => {
+        closeJobStream()
+        try {
+          const blob = await fetchVideoBlob(name)
+          const prevUrl = get().videoUrl
+          if (prevUrl) URL.revokeObjectURL(prevUrl)
+          const url = URL.createObjectURL(blob)
+          set({
+            videoUrl: url,
+            videoMeta: {
+              name,
+              size: blob.size,
+              type: blob.type || 'video/mp4',
+              duration: 0,
+            },
+            serverVideo: {
+              videoId: name,
+              videoPath: name,
+              filename: name,
+              size: blob.size,
+            },
+            currentTime: 0,
+            duration: 0,
+            videoCollapsed: false,
+            activeView: 'workspace',
+            pipelineError: null,
+          })
+        } catch (error) {
+          set({
+            pipelineError:
+              error instanceof Error ? error.message : 'Could not open video',
+          })
         }
       },
 
@@ -219,10 +319,19 @@ export const useAppStore = create<AppState>()(
 
       setActiveView: (view) => set({ activeView: view }),
 
-      setModel: (slot, value) =>
+      setModel: (slot, value) => {
+        if (get().models[slot] === value) return
+        const labels: Record<ModelSlot, string> = {
+          blip: 'Blip Model',
+          vlm: 'VLM',
+          embedder: 'Embedder Model',
+          llm: 'LLM',
+        }
         set((state) => ({
           models: { ...state.models, [slot]: value },
-        })),
+        }))
+        get().showToast(`${labels[slot]} switched to ${value}`)
+      },
 
       setActiveTab: (tab) => set({ activeTab: tab }),
 
@@ -315,13 +424,14 @@ export const useAppStore = create<AppState>()(
       submitQuery: async (question) => {
         const trimmed = question.trim()
         if (!trimmed || get().isQuerying) return
-        const { currentTime, models, serverVideo } = get()
+        const { currentTime, models, serverVideo, videoMeta } = get()
         const id = crypto.randomUUID()
         const query: QueryItem = {
           id,
           timestamp: currentTime,
           question: trimmed,
           answer: '',
+          video: serverVideo?.filename ?? videoMeta?.name ?? undefined,
           vlmModel: models.vlm,
           llmModel: models.llm,
           createdAt: new Date().toLocaleTimeString([], {
@@ -338,13 +448,13 @@ export const useAppStore = create<AppState>()(
           querySteps: ['Preparing analyst context…'],
         }))
 
-        const isOllama = models.llm.startsWith('Ollama')
         try {
           const result = await askAgent(
             trimmed,
             serverVideo?.videoId ?? 'default',
-            isOllama ? 'ollama' : 'groq',
-            isOllama ? 'gemma4:e4b' : 'openai/gpt-oss-120b',
+            models.llm,
+            null,
+            models.vlm,
           )
           const steps = result.tool_calls
             .map((call) => call.name)
@@ -390,6 +500,7 @@ export const useAppStore = create<AppState>()(
           captions: [],
           streamProgress: 0,
           pipelineError: null,
+          latestAlert: null,
           activeTab: 'stream',
           processingStatus: {
             stage: 'queued',
@@ -440,7 +551,10 @@ export const useAppStore = create<AppState>()(
                 lastLatencyMs: state.processingStatus?.lastLatencyMs ?? null,
               },
             }))
-            if (terminal) closeJobStream()
+            if (terminal) {
+              closeJobStream()
+              if (event.stage === 'done') void get().loadSecurityData()
+            }
           }
           const onProgress = (event: ProgressEvent) => {
             set((state) => ({
@@ -467,17 +581,26 @@ export const useAppStore = create<AppState>()(
               objects: objectsFrom(event.objects),
               confidence: null,
             }
+            // Don't hijack the tab while the user is reading events/alerts.
+            set((state) => ({ captions: [...state.captions, caption] }))
+          }
+          const onAlert = (event: SecurityAlert) => {
             set((state) => ({
-              captions: [...state.captions, caption],
-              activeTab: 'stream',
+              alerts: [event, ...state.alerts.filter((item) => item.id !== event.id)],
+              latestAlert: event,
             }))
           }
           unsubscribeJob = subscribeToJob(job.job_id, {
             onStatus,
             onProgress,
             onFrame,
+            onAlert,
             onError: (message) => set({ pipelineError: message }),
           })
+          // Events are persisted but not streamed; refresh them while running.
+          securityRefreshTimer = window.setInterval(() => {
+            void get().loadSecurityData()
+          }, 5000)
         } catch (error) {
           set({
             isRunning: false,
@@ -520,19 +643,30 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'skyeye-ui-state',
-      version: 4,
-      migrate: (persistedState) => {
+      version: 6,
+      migrate: (persistedState, version) => {
         const previous = persistedState as PersistedState
+        const storedQueries = previous.queries ?? []
+        // v5's migration reversed the already-chronological history by mistake.
+        // Only flip that specific version; never reverse unconditionally again.
+        const queries =
+          version === 5 && previous.queryOrder !== 'chronological'
+            ? [...storedQueries].reverse()
+            : storedQueries
         return {
           ...previous,
           videoCollapsed: false,
           responseCollapsed: true,
+          activeTab:
+            (previous.activeTab as string) === 'captions'
+              ? 'stream'
+              : previous.activeTab,
           models: {
             ...previous.models,
             llm: 'Groq · gpt-oss-120b',
           },
-          // Older sessions were stored newest-first; restore chronological order.
-          queries: [...(previous.queries ?? [])].reverse(),
+          queries,
+          queryOrder: 'chronological',
         }
       },
       partialize: (state) => ({
@@ -545,6 +679,7 @@ export const useAppStore = create<AppState>()(
         responseCollapsed: state.responseCollapsed,
         captions: state.captions,
         queries: state.queries,
+        queryOrder: state.queryOrder,
       }),
     },
   ),

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { IndexedFrame, SecurityAlert, SecurityEvent } from '@/types/workspace'
 
 /** Capabilities returned by GET /models. Validated with zod before use. */
 export const backendModelsSchema = z.object({
@@ -7,6 +8,7 @@ export const backendModelsSchema = z.object({
   embedder_backends: z.array(z.string()),
   image_embedder_backends: z.array(z.string()),
   index_backends: z.array(z.string()),
+  llm_providers: z.array(z.string()),
   defaults: z.object({
     caption: z.string(),
     ask: z.string(),
@@ -15,11 +17,12 @@ export const backendModelsSchema = z.object({
     image_embedder: z.string(),
     image_embed_model: z.string().nullable(),
     index: z.string(),
+    llm: z.string(),
   }),
 })
 
 export type BackendModels = z.infer<typeof backendModelsSchema>
-export type ModelOptions = Record<'blip' | 'vlm' | 'embedder', string[]>
+export type ModelOptions = Record<'blip' | 'vlm' | 'embedder' | 'llm', string[]>
 
 const uploadResponseSchema = z.object({
   video_id: z.string(),
@@ -30,6 +33,53 @@ const uploadResponseSchema = z.object({
 export type UploadResponse = z.infer<typeof uploadResponseSchema>
 
 const jobResponseSchema = z.object({ job_id: z.string(), status: z.string() })
+
+const securityEventSchema: z.ZodType<SecurityEvent> = z.object({
+  id: z.number(),
+  video: z.string(),
+  frame_index: z.number(),
+  timestamp_sec: z.number(),
+  timestamp: z.string(),
+  zone: z.string().nullable(),
+  object_label: z.string(),
+  count: z.number(),
+  detail: z.string(),
+  motion_score: z.number(),
+  lat: z.number().nullable(),
+  lon: z.number().nullable(),
+  altitude: z.number().nullable(),
+})
+
+const securityAlertSchema: z.ZodType<SecurityAlert> = z.object({
+  id: z.number(),
+  video: z.string(),
+  frame_index: z.number(),
+  timestamp_sec: z.number(),
+  timestamp: z.string(),
+  zone: z.string().nullable(),
+  rule: z.string(),
+  severity: z.string(),
+  object_label: z.string(),
+  message: z.string(),
+})
+
+const indexedFrameSchema: z.ZodType<IndexedFrame> = z.object({
+  id: z.number(),
+  video: z.string(),
+  frame_index: z.number(),
+  timestamp_sec: z.number(),
+  timestamp: z.string(),
+  caption: z.string(),
+  objects: z.array(z.unknown()).transform((items) =>
+    items.map((item) => (typeof item === 'string' ? item : String(item))),
+  ),
+  telemetry: z.record(z.string(), z.unknown()).nullable(),
+  backend: z.string(),
+  model: z.string(),
+  trigger: z.string(),
+  zone: z.string().nullable().optional(),
+  score: z.number().optional(),
+})
 
 const chatResponseSchema = z.object({
   answer: z.string(),
@@ -137,6 +187,70 @@ export async function fetchBackendModels(signal?: AbortSignal): Promise<BackendM
   return backendModelsSchema.parse(await getJson('/models', signal))
 }
 
+function searchParams(
+  values: Record<string, string | number | undefined | null>,
+): string {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, String(value))
+    }
+  }
+  const encoded = params.toString()
+  return encoded ? `?${encoded}` : ''
+}
+
+export async function fetchEvents(
+  filters: {
+    video?: string
+    zone?: string
+    object_label?: string
+    start_sec?: number
+    end_sec?: number
+    limit?: number
+  } = {},
+  signal?: AbortSignal,
+): Promise<{ count: number; events: SecurityEvent[] }> {
+  const payload = await getJson(`/events${searchParams(filters)}`, signal)
+  return z
+    .object({ count: z.number(), events: z.array(securityEventSchema) })
+    .parse(payload)
+}
+
+export async function fetchAlerts(
+  filters: { video?: string; severity?: string; rule?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<{ count: number; alerts: SecurityAlert[] }> {
+  const payload = await getJson(`/alerts${searchParams(filters)}`, signal)
+  return z
+    .object({ count: z.number(), alerts: z.array(securityAlertSchema) })
+    .parse(payload)
+}
+
+export async function fetchIndexedFrames(
+  filters: { video?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<{ count: number; total_indexed: number; frames: IndexedFrame[] }> {
+  const payload = await getJson(`/index/frames${searchParams(filters)}`, signal)
+  return z
+    .object({
+      count: z.number(),
+      total_indexed: z.number(),
+      frames: z.array(indexedFrameSchema),
+    })
+    .parse(payload)
+}
+
+/** Fetch a known clip as a blob so it can play in the existing preview player. */
+export async function fetchVideoBlob(name: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(
+    `${API_BASE}/videos/file${searchParams({ name })}`,
+    { signal },
+  )
+  if (!response.ok) throw new ApiError(`Video not available (${response.status})`, response.status)
+  return response.blob()
+}
+
 /** Upload with XHR so we can report real upload progress to the UI. */
 export function uploadVideo(
   file: File,
@@ -202,11 +316,18 @@ export function askAgent(
   sessionId: string,
   provider: string | null,
   model: string | null,
+  vlmBackend?: string | null,
   signal?: AbortSignal,
 ): Promise<ChatResponse> {
   return postJson(
     '/chat',
-    { message, session_id: sessionId, provider, model },
+    {
+      message,
+      session_id: sessionId,
+      provider,
+      model,
+      vlm_backend: vlmBackend ?? null,
+    },
     chatResponseSchema,
     signal,
   )
@@ -231,6 +352,7 @@ export interface JobStreamHandlers {
   onStatus?: (event: StatusEvent) => void
   onProgress?: (event: ProgressEvent) => void
   onFrame?: (event: FrameEvent) => void
+  onAlert?: (event: SecurityAlert) => void
   onError?: (message: string) => void
 }
 
@@ -257,8 +379,10 @@ export function subscribeToJob(jobId: string, handlers: JobStreamHandlers): () =
   listen('status', statusEventSchema, handlers.onStatus)
   listen('progress', progressEventSchema, handlers.onProgress)
   listen('frame', frameEventSchema, handlers.onFrame)
+  listen('alert', securityAlertSchema, handlers.onAlert)
   listen('error', errorEventSchema, (event) => handlers.onError?.(event.message))
 
-  source.onerror = () => handlers.onError?.('Live stream disconnected — retrying')
+  // EventSource reconnects on its own; don't turn a transient transport drop
+  // into a fatal pipeline error (that would hide the live status banner).
   return () => source.close()
 }

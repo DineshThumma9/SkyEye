@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react'
 import {
   Activity,
-  Captions,
+  Bell,
   ChevronDown,
   ChevronUp,
+  List,
   Loader2,
   MessageSquareText,
 } from 'lucide-react'
@@ -15,7 +16,7 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { formatTimestamp } from '@/lib/format'
+import { formatTimestamp, matchesVideoName } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { MarkdownText } from './MarkdownText'
 import { useAppStore } from '@/store/useAppStore'
@@ -40,7 +41,22 @@ export function ResponsePanel() {
   const streamProgress = useAppStore((s) => s.streamProgress)
   const pendingQueryId = useAppStore((s) => s.pendingQueryId)
   const querySteps = useAppStore((s) => s.querySteps)
+  const events = useAppStore((s) => s.events)
+  const alerts = useAppStore((s) => s.alerts)
+  const serverVideo = useAppStore((s) => s.serverVideo)
+  const videoMeta = useAppStore((s) => s.videoMeta)
   const responseScrollRef = useRef<HTMLDivElement>(null)
+  const activeVideo =
+    serverVideo?.videoPath?.split(/[\\/]/).pop() ??
+    serverVideo?.filename ??
+    videoMeta?.name ??
+    null
+  const videoEvents = events.filter((event) =>
+    matchesVideoName(event.video, activeVideo),
+  )
+  const videoAlerts = alerts.filter((alert) =>
+    matchesVideoName(alert.video, activeVideo),
+  )
   const latestAnswer = queries[queries.length - 1]?.answer
 
   useEffect(() => {
@@ -77,18 +93,38 @@ export function ResponsePanel() {
               )}
             </TabsTrigger>
             <TabsTrigger value="stream">
-              <Activity className="h-3.5 w-3.5" strokeWidth={1.5} />
-              Live stream
-              {isRunning && (
-                <span className="ml-1 h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              {isRunning ? (
+                <>
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  Live stream
+                </>
+              ) : (
+                <>
+                  <Activity className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  Frame captions
+                </>
               )}
-            </TabsTrigger>
-            <TabsTrigger value="captions">
-              <Captions className="h-3.5 w-3.5" strokeWidth={1.5} />
-              Frame captions
               {captions.length > 0 && (
                 <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                   {captions.length}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="alerts">
+              <Bell className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Alerts
+              {videoAlerts.length > 0 && (
+                <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {videoAlerts.length}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="events">
+              <List className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Events
+              {videoEvents.length > 0 && (
+                <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {videoEvents.length}
                 </span>
               )}
             </TabsTrigger>
@@ -194,41 +230,9 @@ export function ResponsePanel() {
             {captions.length === 0 ? (
               <div className="flex h-full min-h-[100px] items-center justify-center rounded-lg bg-muted/40 px-4 text-center">
                 <p className="text-xs text-muted-foreground">
-                  Click Run to caption frames with the backend
-                </p>
-              </div>
-            ) : (
-              <div className="flex flex-col divide-y divide-border">
-                {captions.map((event) => (
-                  <div key={event.id} className="flex items-start gap-3 py-2.5 first:pt-1 last:pb-1">
-                    <span className="mt-0.5 shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                      {formatTimestamp(event.timestamp)}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm text-foreground">{event.caption}</p>
-                      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-                        <span>{event.model}</span>
-                        {event.confidence !== null && (
-                          <>
-                            <span>·</span>
-                            <span className="font-mono tabular-nums">
-                              {Math.round(event.confidence * 100)}% confidence
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </TabsContent>
-
-          <TabsContent value="captions" className="min-h-0 flex-1 overflow-y-auto">
-            {captions.length === 0 ? (
-              <div className="flex h-full min-h-[100px] items-center justify-center rounded-lg bg-muted/40 px-4 text-center">
-                <p className="text-xs text-muted-foreground">
-                  No indexed frame captions yet
+                  {isRunning
+                    ? 'Waiting for the first captioned frame…'
+                    : 'Click Run to caption frames with the backend'}
                 </p>
               </div>
             ) : (
@@ -239,7 +243,13 @@ export function ResponsePanel() {
                       <span className="font-mono text-xs font-medium tabular-nums text-foreground">
                         {formatTimestamp(event.timestamp)}
                       </span>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-muted-foreground">{event.model}</span>
+                        {event.confidence !== null && (
+                          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                            {Math.round(event.confidence * 100)}%
+                          </span>
+                        )}
                         {event.objects.map((obj) => (
                           <Badge key={obj} variant="outline">
                             {obj}
@@ -248,6 +258,74 @@ export function ResponsePanel() {
                       </div>
                     </div>
                     <p className="mt-1 text-sm text-muted-foreground">{event.caption}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </TabsContent>
+
+          <TabsContent value="alerts" className="min-h-0 flex-1 overflow-y-auto">
+            {videoAlerts.length === 0 ? (
+              <div className="flex h-full min-h-[100px] items-center justify-center rounded-lg bg-muted/40 px-4 text-center">
+                <p className="text-xs text-muted-foreground">No alerts fired yet</p>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {videoAlerts.map((alert) => (
+                  <div
+                    key={alert.id}
+                    className="rounded-lg border border-border/60 bg-muted/20 p-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'rounded-full px-2 py-0.5 text-[10px] font-medium uppercase',
+                            alert.severity === 'high'
+                              ? 'bg-destructive/15 text-destructive'
+                              : 'bg-amber-500/15 text-amber-500',
+                          )}
+                        >
+                          {alert.severity}
+                        </span>
+                        <span className="text-xs text-muted-foreground">{alert.rule}</span>
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        {formatTimestamp(alert.timestamp_sec)}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-sm text-foreground">{alert.message}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {alert.video}
+                      {alert.zone ? ` · ${alert.zone}` : ''} · {alert.object_label}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </TabsContent>
+
+          <TabsContent value="events" className="min-h-0 flex-1 overflow-y-auto">
+            {videoEvents.length === 0 ? (
+              <div className="flex h-full min-h-[100px] items-center justify-center rounded-lg bg-muted/40 px-4 text-center">
+                <p className="text-xs text-muted-foreground">No indexed events yet</p>
+              </div>
+            ) : (
+              <div className="flex flex-col divide-y divide-border">
+                {videoEvents.map((event) => (
+                  <div
+                    key={event.id}
+                    className="flex items-center justify-between gap-3 py-2 first:pt-1"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                        {formatTimestamp(event.timestamp_sec)}
+                      </span>
+                      <Badge variant="outline">{event.object_label}</Badge>
+                    </div>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {event.zone ?? 'unspecified'} · ×{event.count}
+                    </span>
                   </div>
                 ))}
               </div>

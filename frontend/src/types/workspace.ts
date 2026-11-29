@@ -2,7 +2,7 @@ export type ThemeMode = 'dark' | 'light'
 
 export type SidebarView = 'workspace' | 'dashboard'
 
-export type ResponseTab = 'response' | 'stream' | 'captions'
+export type ResponseTab = 'response' | 'stream' | 'alerts' | 'events'
 
 export type ModelSlot = 'blip' | 'vlm' | 'embedder' | 'llm'
 
@@ -39,4 +39,50 @@ export interface QueryItem {
   vlmModel: string
   llmModel: string
   createdAt: string
+  video?: string
+}
+
+export interface SecurityEvent {
+  id: number
+  video: string
+  frame_index: number
+  timestamp_sec: number
+  timestamp: string
+  zone: string | null
+  object_label: string
+  count: number
+  detail: string
+  motion_score: number
+  lat: number | null
+  lon: number | null
+  altitude: number | null
+}
+
+export interface SecurityAlert {
+  id: number
+  video: string
+  frame_index: number
+  timestamp_sec: number
+  timestamp: string
+  zone: string | null
+  rule: string
+  severity: string
+  object_label: string
+  message: string
+}
+
+export interface IndexedFrame {
+  id: number
+  video: string
+  frame_index: number
+  timestamp_sec: number
+  timestamp: string
+  caption: string
+  objects: string[]
+  telemetry: Record<string, unknown> | null
+  backend: string
+  model: string
+  trigger: string
+  zone?: string | null
+  score?: number
 }

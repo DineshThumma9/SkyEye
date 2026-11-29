@@ -1,4 +1,3 @@
-import { useEffect } from 'react'
 import { Loader2, Moon, Play, Sun } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -27,11 +26,6 @@ export function TopBar() {
   const isUploading = useAppStore((s) => s.isUploading)
   const backendStatus = useAppStore((s) => s.backendStatus)
   const modelOptions = useAppStore((s) => s.modelOptions)
-  const loadBackendModels = useAppStore((s) => s.loadBackendModels)
-
-  useEffect(() => {
-    void loadBackendModels()
-  }, [loadBackendModels])
 
   return (
     <header className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-4 py-2">
@@ -64,11 +58,8 @@ export function TopBar() {
         />
         {MODEL_SLOTS.map((slot) => {
           const config = MODEL_OPTIONS[slot]
-          // LLM stays local until the agent is wired; other slots come from the backend.
           const options =
-            slot === 'llm'
-              ? config.options
-              : ((modelOptions as ModelOptions | null)?.[slot] ?? config.options)
+            (modelOptions as ModelOptions | null)?.[slot] ?? config.options
           return (
             <Select
               key={slot}

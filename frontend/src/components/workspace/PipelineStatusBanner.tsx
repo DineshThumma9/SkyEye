@@ -1,5 +1,6 @@
-import { AlertCircle, Loader2, X } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Loader2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { matchesVideoName } from '@/lib/format'
 import { useAppStore } from '@/store/useAppStore'
 
 /** Non-intrusive status strip: visible even while the response panel is collapsed. */
@@ -10,7 +11,19 @@ export function PipelineStatusBanner() {
   const status = useAppStore((s) => s.processingStatus)
   const error = useAppStore((s) => s.pipelineError)
   const captions = useAppStore((s) => s.captions)
+  const latestAlert = useAppStore((s) => s.latestAlert)
+  const serverVideo = useAppStore((s) => s.serverVideo)
+  const videoMeta = useAppStore((s) => s.videoMeta)
   const cancelPipeline = useAppStore((s) => s.cancelPipeline)
+  const activeVideo =
+    serverVideo?.videoPath?.split(/[\\/]/).pop() ??
+    serverVideo?.filename ??
+    videoMeta?.name ??
+    null
+  const visibleAlert =
+    latestAlert && matchesVideoName(latestAlert.video, activeVideo)
+      ? latestAlert
+      : null
 
   if (error) {
     return (
@@ -79,6 +92,21 @@ export function PipelineStatusBanner() {
         />
       </div>
       <p className="font-mono text-[11px] tabular-nums text-muted-foreground">{detail}</p>
+      {visibleAlert && (
+        <div
+          className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 ${
+            visibleAlert.severity === 'high'
+              ? 'border-destructive/40 bg-destructive/5'
+              : 'border-amber-500/30 bg-amber-500/5'
+          }`}
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" strokeWidth={1.5} />
+          <span className="truncate text-xs text-foreground" title={visibleAlert.message}>
+            <span className="font-medium uppercase">{visibleAlert.severity}</span> ·{' '}
+            {visibleAlert.message}
+          </span>
+        </div>
+      )}
       {latest && (
         <p className="truncate text-xs text-muted-foreground" title={latest.caption}>
           <span className="text-foreground">Latest:</span> {latest.caption}

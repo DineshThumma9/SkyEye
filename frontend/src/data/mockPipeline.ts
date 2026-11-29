@@ -15,6 +15,16 @@ export const MODEL_OPTIONS: Record<ModelSlot, { label: string; options: string[]
   },
   llm: {
     label: 'LLM',
-    options: ['Groq · gpt-oss-120b', 'Ollama · gemma4:e4b'],
+    options: [
+      'groq',
+      'cerebras',
+      'nvidia',
+      'openrouter',
+      'ollama',
+      'gemini',
+      'mistral',
+      'huggingface',
+      'cloudflare',
+    ],
   },
 }

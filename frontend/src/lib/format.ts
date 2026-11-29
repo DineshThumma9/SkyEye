@@ -12,6 +12,14 @@ export function formatTimestamp(seconds: number): string {
   return `${mins}:${paddedSecs}`
 }
 
+/** Match a stored video name against the active clip by basename. */
+export function matchesVideoName(name: string, active: string | null): boolean {
+  if (!active) return true
+  if (name === active) return true
+  const base = (value: string) => value.split(/[\\/]/).pop()!.toLowerCase()
+  return base(name) === base(active)
+}
+
 /** Format byte count into human-readable file size. */
 export function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B'
