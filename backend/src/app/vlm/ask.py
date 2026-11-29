@@ -10,24 +10,18 @@ from pathlib import Path
 
 from PIL import Image
 
-try:  # imported as a package (uvicorn app.app:app)
-    from ..captioning import get_captioner
-    from ..utils import format_ts, parse_timestamp, resize_max_side
-    from .answer import parse_answer
-    from .frames import get_frame_store
-    from .prompts import point_prompt
-except ImportError:  # run as a script (python src/app/ask.py)
-    from captioning import get_captioner
-    from utils import format_ts, parse_timestamp, resize_max_side
-    from vlm.answer import parse_answer
-    from vlm.frames import get_frame_store
-    from vlm.prompts import point_prompt
-
-BACKEND_DIR = Path(__file__).resolve().parents[3]
-CAPTIONS_DIR = BACKEND_DIR / "data" / "captions"
-DEFAULT_ASK_BACKEND = "smolvlm"
-DEFAULT_CAPTION_BACKEND = "florence2"
-DEFAULT_MAX_SIDE = 640
+from ..captioning import get_captioner
+from ..config import (
+    BACKEND_DIR,
+    CAPTIONS_DIR,
+    DEFAULT_ASK_BACKEND,
+    DEFAULT_BACKEND as DEFAULT_CAPTION_BACKEND,
+    DEFAULT_MAX_SIDE,
+)
+from ..utils import format_ts, parse_timestamp, resize_max_side, resolve_path
+from .answer import parse_answer
+from .frames import get_frame_store
+from .prompts import point_prompt
 
 
 def _ask_pil_image(
@@ -89,9 +83,7 @@ def ask_image(
     verify: bool = False,
 ) -> dict:
     """Answer a question about a standalone image file."""
-    path = Path(image_path)
-    if not path.is_absolute():
-        path = BACKEND_DIR / path
+    path = resolve_path(image_path, BACKEND_DIR)
     if not path.exists():
         raise FileNotFoundError(f"image not found: {path}")
 

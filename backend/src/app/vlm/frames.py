@@ -6,11 +6,10 @@ import json
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-
 import cv2
 
-BACKEND_DIR = Path(__file__).resolve().parents[3]
-FRAMES_DIR = BACKEND_DIR / "data" / "frames"
+from ..config import BACKEND_DIR, FRAMES_DIR
+from ..utils import resolve_path
 
 
 @dataclass
@@ -32,9 +31,7 @@ class FrameStore:
     """
 
     def __init__(self, video_path: str | Path, root: Path = FRAMES_DIR) -> None:
-        self.video_path = Path(video_path)
-        if not self.video_path.is_absolute():
-            self.video_path = BACKEND_DIR / self.video_path
+        self.video_path = resolve_path(video_path, BACKEND_DIR)
         if not self.video_path.exists():
             raise FileNotFoundError(f"video not found: {self.video_path}")
 

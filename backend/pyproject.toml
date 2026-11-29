@@ -20,14 +20,17 @@ dependencies = [
     "langchain-ollama>=1.2.0",
     "ollama>=0.6.3",
     "opencv-python-headless>=5.1.0.95",
+    "pydantic-settings>=2.16.3",
+    "rich>=15.0.0",
     "timm>=1.0.31",
     "torch",
     "torchvision",
     "transformers>=4.49,<4.50",
+    "typer>=0.29.3",
 ]
 
 [project.scripts]
-app = "app:main"
+skyeye = "app.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.12.22,<0.13.0"]

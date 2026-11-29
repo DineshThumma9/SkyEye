@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PIL import Image
+
+
+def resolve_path(path: str | Path, base_dir: Path) -> Path:
+    """Resolve `path` relative to `base_dir` unless already absolute."""
+    p = Path(path)
+    return p if p.is_absolute() else base_dir / p
 
 
 def format_ts(seconds: float) -> str:
