@@ -189,12 +189,23 @@ class SQLiteFrameIndex(FrameIndex):
                     )
 
     def upsert_frame(self, record: FrameRecord) -> None:
+        with self._lock, self._conn:
+            self._upsert_one_unlocked(record)
+
+    def upsert_frames(self, records: list[FrameRecord]) -> int:
+        if not records:
+            return 0
+        with self._lock, self._conn:
+            for record in records:
+                self._upsert_one_unlocked(record)
+        return len(records)
+
+    def _upsert_one_unlocked(self, record: FrameRecord) -> None:
         tel = record.telemetry or {}
         emb_blob, emb_dim = _serialize_vec(record.embedding)
         img_blob, img_dim = _serialize_vec(record.image_embedding)
 
-        with self._lock, self._conn:
-            self._conn.execute(
+        self._conn.execute(
                 """
                 INSERT INTO frames (
                     video, frame_index, timestamp_sec, timestamp, frame_path,
@@ -252,29 +263,29 @@ class SQLiteFrameIndex(FrameIndex):
                     record.image_embed_model,
                 ),
             )
-            frame_id = self._conn.execute(
-                "SELECT id FROM frames WHERE video = ? AND frame_index = ?",
-                (record.video, record.frame_index),
-            ).fetchone()["id"]
-            self._conn.execute(
-                "DELETE FROM frame_objects WHERE frame_id = ?", (frame_id,)
-            )
-            labels: list[str] = []
-            for obj in record.objects:
-                label = str(obj.get("label", "")).strip()
-                if label:
-                    labels.append(label)
-                    self._conn.execute(
-                        "INSERT INTO frame_objects (frame_id, label, bbox_json) VALUES (?, ?, ?)",
-                        (frame_id, label, json.dumps(obj.get("bbox"))),
-                    )
-            self._conn.execute(
-                "DELETE FROM frames_fts WHERE frame_id = ?", (frame_id,)
-            )
-            self._conn.execute(
-                "INSERT INTO frames_fts (frame_id, caption, zone, objects_text) VALUES (?, ?, ?, ?)",
-                (frame_id, record.caption, tel.get("zone") or "", ", ".join(labels)),
-            )
+        frame_id = self._conn.execute(
+            "SELECT id FROM frames WHERE video = ? AND frame_index = ?",
+            (record.video, record.frame_index),
+        ).fetchone()["id"]
+        self._conn.execute(
+            "DELETE FROM frame_objects WHERE frame_id = ?", (frame_id,)
+        )
+        labels: list[str] = []
+        for obj in record.objects:
+            label = str(obj.get("label", "")).strip()
+            if label:
+                labels.append(label)
+                self._conn.execute(
+                    "INSERT INTO frame_objects (frame_id, label, bbox_json) VALUES (?, ?, ?)",
+                    (frame_id, label, json.dumps(obj.get("bbox"))),
+                )
+        self._conn.execute(
+            "DELETE FROM frames_fts WHERE frame_id = ?", (frame_id,)
+        )
+        self._conn.execute(
+            "INSERT INTO frames_fts (frame_id, caption, zone, objects_text) VALUES (?, ?, ?, ?)",
+            (frame_id, record.caption, tel.get("zone") or "", ", ".join(labels)),
+        )
 
     def query_time(
         self,

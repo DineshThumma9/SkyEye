@@ -50,6 +50,9 @@ class _DummyCaptioner:
 class _DummyEmbedder:
     model_id = "dummy-embed"
 
+    def embed(self, texts: list[str]) -> np.ndarray:
+        return np.vstack([self.embed_one(t) for t in texts])
+
     def embed_one(self, text: str) -> np.ndarray:
         lower = text.lower()
         vec = np.array(
@@ -65,6 +68,9 @@ class _DummyEmbedder:
 
 class _DummyImageEmbedder:
     model_id = "dummy-image-embed"
+
+    def embed_images(self, images: list) -> np.ndarray:
+        return np.vstack([self.embed_image(img) for img in images])
 
     def embed_image(self, image) -> np.ndarray:
         vec = np.array([0.8, 0.2, 0.1], dtype=np.float32)
@@ -716,6 +722,29 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(out["answer"], "There is 1 truck.")
         self.assertEqual(out["provider"], "cerebras")
         self.assertEqual(out["tool_calls"][0]["name"], "find_object")
+
+    def test_remote_vlm_backends_registered_and_callable(self) -> None:
+        from PIL import Image
+        from app.captioning import available_backends, create_captioner
+        from app.config import ASK_BACKENDS
+
+        for name in ("gemini", "openrouter", "groq", "nvidia"):
+            self.assertIn(name, available_backends())
+            self.assertIn(name, ASK_BACKENDS)
+
+        client = TestClient(app_mod.app)
+        models_resp = client.get("/models")
+        self.assertEqual(models_resp.status_code, 200)
+        self.assertIn("gemini", models_resp.json()["ask_backends"])
+        self.assertIn("openrouter", models_resp.json()["caption_backends"])
+
+        img = Image.new("RGB", (16, 16), color="white")
+        gem = create_captioner("gemini")
+        with patch.object(gem, "load"), patch.object(gem, "_infer", return_value="2 white cars"):
+            gem.model = object()
+            res = gem.ask(img, "How many white cars?")
+        self.assertEqual(res.caption, "2 white cars")
+        self.assertEqual(res.backend, "gemini")
 
 
 if __name__ == "__main__":

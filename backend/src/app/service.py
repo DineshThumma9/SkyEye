@@ -59,6 +59,50 @@ def _motion_score(
 
 
 
+def _flush_index_batch(
+    batch: list[tuple[FrameRecord, Image.Image]],
+    index_store: Any,
+    embedder: Any,
+    image_embedder: Any,
+    embed_warned: bool,
+) -> bool:
+    """Batch-embed text + images for `batch` and upsert in one DB call."""
+    if not batch or index_store is None:
+        return embed_warned
+    records = [rec for rec, _ in batch]
+    if embedder is not None:
+        try:
+            vecs = embedder.embed([rec.index_text() for rec in records])
+            for rec, vec in zip(records, vecs):
+                rec.embedding = vec.tolist()
+                rec.embed_model = embedder.model_id
+        except Exception as exc:
+            if not embed_warned:
+                print(
+                    f"warning: embedding failed ({exc}); "
+                    "storing frame without vector",
+                    flush=True,
+                )
+                embed_warned = True
+    if image_embedder is not None:
+        try:
+            ivecs = image_embedder.embed_images([img for _, img in batch])
+            for rec, ivec in zip(records, ivecs):
+                rec.image_embedding = ivec.tolist()
+                rec.image_embed_model = image_embedder.model_id
+        except Exception as exc:
+            if not embed_warned:
+                print(
+                    f"warning: image embedding failed ({exc}); "
+                    "storing frame without image vector",
+                    flush=True,
+                )
+                embed_warned = True
+    index_store.upsert_frames(records)
+    batch.clear()
+    return embed_warned
+
+
 def caption_video(
     video_path: str | Path,
     interval: float = settings.default_interval,
@@ -85,6 +129,7 @@ def caption_video(
     detect: bool = settings.default_detect,
     detect_model: str | None = None,
     detect_conf: float = settings.default_detect_conf,
+    batch_size: int = 16,
     emit: Callable[[str, dict[str, Any]], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> list[dict]:
@@ -183,6 +228,8 @@ def caption_video(
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
     rows: list[dict] = []
+    pending_index: list[tuple[FrameRecord, Image.Image]] = []
+    index_batch_size = max(1, batch_size)
     frame_index = 0
     sampled = 0
     last_sampled_ts: float | None = None
@@ -300,33 +347,15 @@ def caption_video(
                             objects=objects,
                             telemetry=tel_dict,
                         )
-                        if embedder is not None:
-                            try:
-                                vec = embedder.embed_one(record.index_text())
-                                record.embedding = vec.tolist()
-                                record.embed_model = embedder.model_id
-                            except Exception as exc:
-                                if not embed_warned:
-                                    print(
-                                        f"warning: embedding failed ({exc}); "
-                                        "storing frame without vector",
-                                        flush=True,
-                                    )
-                                    embed_warned = True
-                        if image_embedder is not None:
-                            try:
-                                ivec = image_embedder.embed_image(image)
-                                record.image_embedding = ivec.tolist()
-                                record.image_embed_model = image_embedder.model_id
-                            except Exception as exc:
-                                if not embed_warned:
-                                    print(
-                                        f"warning: image embedding failed ({exc}); "
-                                        "storing frame without image vector",
-                                        flush=True,
-                                    )
-                                    embed_warned = True
-                        index_store.upsert_frame(record)
+                        pending_index.append((record, image))
+                        if len(pending_index) >= index_batch_size:
+                            embed_warned = _flush_index_batch(
+                                pending_index,
+                                index_store,
+                                embedder,
+                                image_embedder,
+                                embed_warned,
+                            )
 
                     frame_events = extract_events(row)
                     frame_alerts = rule_engine.evaluate(row, frame_events)
@@ -382,6 +411,13 @@ def caption_video(
 
                 frame_index += 1
     finally:
+        embed_warned = _flush_index_batch(
+            pending_index,
+            index_store,
+            embedder,
+            image_embedder,
+            embed_warned,
+        )
         cap.release()
 
     elapsed = time.perf_counter() - started

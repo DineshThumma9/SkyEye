@@ -159,9 +159,7 @@ class LanceDBFrameIndex(FrameIndex):
     # Write
     # ------------------------------------------------------------------
 
-    def upsert_frame(self, record: FrameRecord) -> None:
-        import pyarrow as pa
-
+    def _to_row(self, record: FrameRecord) -> dict[str, Any]:
         tel = record.telemetry or {}
         text_vec = _vec_or_none(record.embedding, self._dim)
         image_vec = _vec_or_none(record.image_embedding, self._dim)
@@ -176,9 +174,8 @@ class LanceDBFrameIndex(FrameIndex):
                 ),
             ])
         )
-
-        row = {
-            "frame_id": record.frame_index,          # use frame_index as PK
+        return {
+            "frame_id": record.frame_index,
             "video": record.video,
             "frame_index": record.frame_index,
             "timestamp_sec": record.timestamp_sec,
@@ -203,14 +200,27 @@ class LanceDBFrameIndex(FrameIndex):
             "fts_text": fts_text,
         }
 
+    def upsert_frame(self, record: FrameRecord) -> None:
+        self.upsert_frames([record])
+
+    def upsert_frames(self, records: list[FrameRecord]) -> int:
+        if not records:
+            return 0
+        rows = [self._to_row(record) for record in records]
+        by_video: dict[str, list[int]] = {}
+        for record in records:
+            by_video.setdefault(record.video, []).append(int(record.frame_index))
+
         with self._lock:
-            # delete existing row for this (video, frame_index) then insert
-            safe_video = record.video.replace("'", "''")
-            self._tbl.delete(
-                f"video = '{safe_video}' AND frame_index = {record.frame_index}"
-            )
-            self._tbl.add([row])
+            for video, indices in by_video.items():
+                safe_video = video.replace("'", "''")
+                idx_list = ", ".join(str(idx) for idx in indices)
+                self._tbl.delete(
+                    f"video = '{safe_video}' AND frame_index IN ({idx_list})"
+                )
+            self._tbl.add(rows)
             self._fts_dirty = True
+        return len(rows)
 
     # ------------------------------------------------------------------
     # FTS index management (lazy rebuild)
