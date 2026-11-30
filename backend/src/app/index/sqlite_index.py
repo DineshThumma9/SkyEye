@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -156,6 +157,12 @@ class SQLiteFrameIndex(FrameIndex):
                     zone,
                     objects_text
                 );
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS frames_rtree USING rtree(
+                    frame_id,
+                    min_lon, max_lon,
+                    min_lat, max_lat
+                );
                 """
             )
             existing = {
@@ -186,6 +193,20 @@ class SQLiteFrameIndex(FrameIndex):
                     self._conn.execute(
                         "INSERT INTO frames_fts (frame_id, caption, zone, objects_text) VALUES (?, ?, ?, ?)",
                         (row["id"], row["caption"], row["zone"] or "", obj_text),
+                    )
+
+            # Backfill R*Tree if upgrading an existing index.db
+            rtree_count = self._conn.execute("SELECT COUNT(*) AS n FROM frames_rtree").fetchone()["n"]
+            if rtree_count == 0:
+                geo_rows = self._conn.execute(
+                    "SELECT id, lat, lon FROM frames WHERE lat IS NOT NULL AND lon IS NOT NULL"
+                ).fetchall()
+                for row in geo_rows:
+                    lat_v, lon_v = float(row["lat"]), float(row["lon"])
+                    self._conn.execute(
+                        "INSERT INTO frames_rtree (frame_id, min_lon, max_lon, min_lat, max_lat) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (row["id"], lon_v, lon_v, lat_v, lat_v),
                     )
 
     def upsert_frame(self, record: FrameRecord) -> None:
@@ -286,6 +307,14 @@ class SQLiteFrameIndex(FrameIndex):
             "INSERT INTO frames_fts (frame_id, caption, zone, objects_text) VALUES (?, ?, ?, ?)",
             (frame_id, record.caption, tel.get("zone") or "", ", ".join(labels)),
         )
+        lat, lon = tel.get("lat"), tel.get("lon")
+        self._conn.execute("DELETE FROM frames_rtree WHERE frame_id = ?", (frame_id,))
+        if lat is not None and lon is not None:
+            self._conn.execute(
+                "INSERT INTO frames_rtree (frame_id, min_lon, max_lon, min_lat, max_lat) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (frame_id, float(lon), float(lon), float(lat), float(lat)),
+            )
 
     def query_time(
         self,
@@ -414,6 +443,53 @@ class SQLiteFrameIndex(FrameIndex):
             item["bm25_score"] = round(float(-row["rank_score"]), 4)
             results.append(item)
         return results
+
+    @staticmethod
+    def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+        """Great-circle distance in meters between two WGS84 coordinates."""
+        r = 6_371_000.0
+        p1, p2 = math.radians(lat1), math.radians(lat2)
+        dp = math.radians(lat2 - lat1)
+        dl = math.radians(lon2 - lon1)
+        a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
+    def query_nearby(
+        self,
+        lat: float,
+        lon: float,
+        radius_m: float = 50.0,
+        video: str | None = None,
+        object_label: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Find frames within `radius_m` meters of (lat, lon) via R*Tree + Haversine."""
+        d_lat = radius_m / 111_320.0
+        d_lon = radius_m / max(111_320.0 * math.cos(math.radians(lat)), 1e-6)
+
+        where, params = _build_where(video=video, object_label=object_label)
+        extra = f"AND {where[6:]}" if where else ""
+        sql = (
+            "SELECT f.* FROM frames_rtree rt "
+            "JOIN frames f ON f.id = rt.frame_id "
+            "WHERE rt.min_lon <= ? AND rt.max_lon >= ? "
+            "AND rt.min_lat <= ? AND rt.max_lat >= ? "
+            f"{extra}"
+        )
+        with self._lock:
+            rows = self._conn.execute(
+                sql, [lon + d_lon, lon - d_lon, lat + d_lat, lat - d_lat, *params]
+            ).fetchall()
+
+        hits: list[dict[str, Any]] = []
+        for row in rows:
+            dist = self._haversine_m(lat, lon, float(row["lat"]), float(row["lon"]))
+            if dist <= radius_m:
+                item = _row_to_dict(row)
+                item["distance_m"] = round(dist, 2)
+                hits.append(item)
+        hits.sort(key=lambda r: (r["distance_m"], r["timestamp_sec"]))
+        return hits[:limit]
 
     def count(self, video: str | None = None) -> int:
         with self._lock:

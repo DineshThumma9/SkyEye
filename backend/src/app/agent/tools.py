@@ -64,6 +64,10 @@ def _slim(row: dict[str, Any]) -> dict[str, Any]:
         "timestamp": row.get("timestamp"),
         "timestamp_sec": row.get("timestamp_sec"),
         "zone": telemetry.get("zone"),
+        "lat": telemetry.get("lat"),
+        "lon": telemetry.get("lon"),
+        "altitude": telemetry.get("altitude"),
+        "distance_m": row.get("distance_m"),
         "caption": row.get("caption"),
         "objects": [
             obj.get("label")
@@ -425,9 +429,49 @@ def summarize_video(video: str) -> dict[str, Any]:
         return {"error": f"summarize_video failed: {exc}"}
 
 
+@tool
+def search_nearby(
+    lat: float,
+    lon: float,
+    radius_m: float = 50.0,
+    video: str | None = None,
+    object_label: str | None = None,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Find indexed frames recorded within `radius_m` meters of (lat, lon).
+
+    Use for spatial/proximity questions like "what was detected within 30m of
+    (18.5204, 73.8567)?". Returns frames sorted by distance in meters.
+    """
+    try:
+        store = _store()
+        if not hasattr(store, "query_nearby"):
+            return [{"message": f"spatial search not supported on backend {store.name!r}"}]
+        video_name = _resolve_video_name(video, store) if video else None
+        rows = store.query_nearby(
+            lat=lat,
+            lon=lon,
+            radius_m=radius_m,
+            video=video_name,
+            object_label=object_label,
+            limit=_limit(limit, default=10, maximum=25),
+        )
+        if not rows:
+            return [{
+                "message": (
+                    f"no frames found within {radius_m}m of ({lat}, {lon}); "
+                    "footage may be unmapped or outside this radius"
+                )
+            }]
+        return [_slim(r) for r in rows]
+    except Exception as exc:
+        return [{"error": f"search_nearby failed: {exc}"}]
+
+
 TOOLS = [
     list_videos,
     search_frames,
+    search_nearby,
     get_timeline,
     find_object,
     get_events,
