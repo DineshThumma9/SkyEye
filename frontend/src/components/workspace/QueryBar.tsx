@@ -22,7 +22,7 @@ export function QueryBar() {
       onSubmit={handleSubmit}
       className="flex h-12 items-center gap-2.5 rounded-xl border border-border bg-card px-3 focus-within:ring-2 focus-within:ring-ring"
     >
-      <span className="shrink-0 rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs tabular-nums text-muted-foreground">
+      <span className="shrink-0 rounded-md border border-border bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
         {formatTimestamp(currentTime)}
       </span>
 

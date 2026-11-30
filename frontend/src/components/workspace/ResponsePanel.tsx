@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
   Bell,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   List,
   Loader2,
@@ -25,9 +26,66 @@ import type { ResponseTab } from '@/types/workspace'
 const STEP_LABELS: Record<string, string> = {
   list_videos: 'Listing available videos…',
   search_frames: 'Searching indexed captions…',
+  search_nearby: 'Searching nearby coordinates…',
   get_timeline: 'Reading the frame timeline…',
   find_object: 'Finding object events…',
+  get_events: 'Checking indexed events…',
+  get_alerts: 'Checking triggered alerts…',
+  summarize_video: 'Summarizing video…',
   inspect_frame: 'Inspecting frame with the VLM…',
+}
+
+function QueryStepsCollapsible({
+  steps,
+  vlmModel,
+}: {
+  steps: string[]
+  vlmModel: string
+}) {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="mt-2.5">
+      <div className="flex items-center gap-2">
+        <CollapsibleTrigger asChild>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/60 px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            {open ? (
+              <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+            )}
+            <span>
+              Tool steps ({steps.length})
+            </span>
+          </button>
+        </CollapsibleTrigger>
+        <Badge variant="secondary" className="text-[10px]">
+          {vlmModel}
+        </Badge>
+      </div>
+
+      <CollapsibleContent>
+        <ol className="mt-2 ml-2 flex flex-col gap-1.5 border-l border-border/80 pl-3">
+          {steps.map((step, index) => (
+            <li
+              key={`${step}-${index}`}
+              className="flex items-baseline gap-2 text-xs text-muted-foreground"
+            >
+              <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/70">
+                {index + 1}.
+              </span>
+              <span className="text-foreground/90">
+                {STEP_LABELS[step] ?? `Used ${step}`}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </CollapsibleContent>
+    </Collapsible>
+  )
 }
 
 export function ResponsePanel() {
@@ -43,6 +101,7 @@ export function ResponsePanel() {
   const querySteps = useAppStore((s) => s.querySteps)
   const events = useAppStore((s) => s.events)
   const alerts = useAppStore((s) => s.alerts)
+  const seekTo = useAppStore((s) => s.seekTo)
   const serverVideo = useAppStore((s) => s.serverVideo)
   const videoMeta = useAppStore((s) => s.videoMeta)
   const responseScrollRef = useRef<HTMLDivElement>(null)
@@ -87,7 +146,7 @@ export function ResponsePanel() {
               <MessageSquareText className="h-3.5 w-3.5" strokeWidth={1.5} />
               Response
               {queries.length > 0 && (
-                <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
                   {queries.length}
                 </span>
               )}
@@ -105,7 +164,7 @@ export function ResponsePanel() {
                 </>
               )}
               {captions.length > 0 && (
-                <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
                   {captions.length}
                 </span>
               )}
@@ -114,7 +173,7 @@ export function ResponsePanel() {
               <Bell className="h-3.5 w-3.5" strokeWidth={1.5} />
               Alerts
               {videoAlerts.length > 0 && (
-                <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
                   {videoAlerts.length}
                 </span>
               )}
@@ -123,7 +182,7 @@ export function ResponsePanel() {
               <List className="h-3.5 w-3.5" strokeWidth={1.5} />
               Events
               {videoEvents.length > 0 && (
-                <span className="ml-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
                   {videoEvents.length}
                 </span>
               )}
@@ -133,7 +192,7 @@ export function ResponsePanel() {
           <div className="flex items-center gap-2">
             {streamProgress > 0 && (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="font-mono tabular-nums">{streamProgress}%</span>
+                <span className="tabular-nums">{streamProgress}%</span>
                 <div className="h-1 w-20 overflow-hidden rounded-full bg-muted">
                   <div
                     className="h-full bg-foreground transition-[width] duration-150"
@@ -185,7 +244,7 @@ export function ResponsePanel() {
                     >
                       <div className="flex items-start justify-between gap-3">
                         <p className="text-sm font-medium text-foreground">{item.question}</p>
-                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
                           {formatTimestamp(item.timestamp)}
                         </span>
                       </div>
@@ -205,19 +264,7 @@ export function ResponsePanel() {
                         )}
                       </div>
                       {steps.length > 0 && (
-                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                          <Badge variant="secondary" className="text-[10px]">
-                            {item.vlmModel}
-                          </Badge>
-                          {steps.map((step, index) => (
-                            <span
-                              key={`${step}-${index}`}
-                              className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"
-                            >
-                              {STEP_LABELS[step] ?? `Used ${step}`}
-                            </span>
-                          ))}
-                        </div>
+                        <QueryStepsCollapsible steps={steps} vlmModel={item.vlmModel} />
                       )}
                     </div>
                   )
@@ -238,15 +285,21 @@ export function ResponsePanel() {
             ) : (
               <div className="flex flex-col divide-y divide-border">
                 {captions.map((event) => (
-                  <div key={event.id} className="py-2.5 first:pt-1 last:pb-1">
+                  <button
+                    key={event.id}
+                    type="button"
+                    onClick={() => seekTo(event.timestamp)}
+                    title={`Jump to ${formatTimestamp(event.timestamp)}`}
+                    className="w-full cursor-pointer rounded-md px-2 py-2.5 text-left transition-colors first:pt-1.5 last:pb-1.5 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-medium tabular-nums text-foreground">
+                      <span className="text-xs font-medium tabular-nums text-foreground">
                         {formatTimestamp(event.timestamp)}
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-xs text-muted-foreground">{event.model}</span>
                         {event.confidence !== null && (
-                          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                          <span className="text-xs tabular-nums text-muted-foreground">
                             {Math.round(event.confidence * 100)}%
                           </span>
                         )}
@@ -258,7 +311,7 @@ export function ResponsePanel() {
                       </div>
                     </div>
                     <p className="mt-1 text-sm text-muted-foreground">{event.caption}</p>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
@@ -272,9 +325,12 @@ export function ResponsePanel() {
             ) : (
               <div className="flex flex-col gap-2">
                 {videoAlerts.map((alert) => (
-                  <div
+                  <button
                     key={alert.id}
-                    className="rounded-lg border border-border/60 bg-muted/20 p-3"
+                    type="button"
+                    onClick={() => seekTo(alert.timestamp_sec)}
+                    title={`Jump to ${formatTimestamp(alert.timestamp_sec)}`}
+                    className="w-full cursor-pointer rounded-lg border border-border/60 bg-muted/20 p-3 text-left transition-colors hover:border-border hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-2">
@@ -290,7 +346,7 @@ export function ResponsePanel() {
                         </span>
                         <span className="text-xs text-muted-foreground">{alert.rule}</span>
                       </div>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
                         {formatTimestamp(alert.timestamp_sec)}
                       </span>
                     </div>
@@ -299,7 +355,7 @@ export function ResponsePanel() {
                       {alert.video}
                       {alert.zone ? ` · ${alert.zone}` : ''} · {alert.object_label}
                     </p>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
@@ -313,12 +369,15 @@ export function ResponsePanel() {
             ) : (
               <div className="flex flex-col divide-y divide-border">
                 {videoEvents.map((event) => (
-                  <div
+                  <button
                     key={event.id}
-                    className="flex items-center justify-between gap-3 py-2 first:pt-1"
+                    type="button"
+                    onClick={() => seekTo(event.timestamp_sec)}
+                    title={`Jump to ${formatTimestamp(event.timestamp_sec)}`}
+                    className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-md px-2 py-2 text-left transition-colors first:pt-1.5 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                      <span className="text-xs tabular-nums text-muted-foreground">
                         {formatTimestamp(event.timestamp_sec)}
                       </span>
                       <Badge variant="outline">{event.object_label}</Badge>
@@ -326,7 +385,7 @@ export function ResponsePanel() {
                     <span className="shrink-0 text-xs text-muted-foreground">
                       {event.zone ?? 'unspecified'} · ×{event.count}
                     </span>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}

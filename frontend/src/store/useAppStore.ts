@@ -16,6 +16,7 @@ import {
   type ProgressEvent,
   type StatusEvent,
 } from '@/lib/api'
+import { matchesVideoName } from '@/lib/format'
 import type {
   CaptionEvent,
   IndexedFrame,
@@ -74,6 +75,7 @@ interface AppState {
   uploadProgress: number
   currentTime: number
   duration: number
+  seekRequest: { time: number; seq: number } | null
   isRunning: boolean
   activeJobId: string | null
   processingStatus: PipelineStatus | null
@@ -109,6 +111,7 @@ interface AppState {
   loadVideoFile: (file: File) => Promise<void>
   clearVideo: () => void
   setPlaybackTime: (time: number) => void
+  seekTo: (time: number) => void
   setVideoDuration: (duration: number) => void
   submitQuery: (question: string) => Promise<void>
   startPipeline: () => Promise<void>
@@ -186,6 +189,7 @@ export const useAppStore = create<AppState>()(
       uploadProgress: 0,
       currentTime: 0,
       duration: 0,
+      seekRequest: null,
       isRunning: false,
       activeJobId: null,
       processingStatus: null,
@@ -276,11 +280,28 @@ export const useAppStore = create<AppState>()(
 
       previewVideo: async (name) => {
         closeJobStream()
+        const toCaptions = (frames: IndexedFrame[]): CaptionEvent[] =>
+          frames
+            .filter((f) => matchesVideoName(f.video, name))
+            .sort((a, b) => a.timestamp_sec - b.timestamp_sec)
+            .map((f) => ({
+              id: String(f.id),
+              timestamp: f.timestamp_sec,
+              model: f.model,
+              caption: f.caption,
+              objects: f.objects ?? [],
+              confidence: null,
+            }))
+
         try {
-          const blob = await fetchVideoBlob(name)
+          const [blob, frameData] = await Promise.all([
+            fetchVideoBlob(name),
+            fetchIndexedFrames({ video: name, limit: 1000 }).catch(() => null),
+          ])
           const prevUrl = get().videoUrl
           if (prevUrl) URL.revokeObjectURL(prevUrl)
           const url = URL.createObjectURL(blob)
+          const captions = toCaptions(frameData?.frames ?? get().indexedFrames)
           set({
             videoUrl: url,
             videoMeta: {
@@ -295,12 +316,19 @@ export const useAppStore = create<AppState>()(
               filename: name,
               size: blob.size,
             },
+            captions,
             currentTime: 0,
             duration: 0,
+            seekRequest: null,
+            isRunning: false,
+            activeJobId: null,
+            processingStatus: null,
+            streamProgress: 0,
             videoCollapsed: false,
             activeView: 'workspace',
             pipelineError: null,
           })
+          void get().loadSecurityData()
         } catch (error) {
           set({
             pipelineError:
@@ -414,6 +442,13 @@ export const useAppStore = create<AppState>()(
       },
 
       setPlaybackTime: (time) => set({ currentTime: time }),
+
+      seekTo: (time) =>
+        set((state) => ({
+          currentTime: Math.max(0, time),
+          videoCollapsed: false,
+          seekRequest: { time: Math.max(0, time), seq: (state.seekRequest?.seq ?? 0) + 1 },
+        })),
 
       setVideoDuration: (duration) =>
         set((state) => ({

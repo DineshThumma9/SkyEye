@@ -55,7 +55,7 @@ function DetailSection({
         {row.frames.map((frame) => (
           <div key={frame.id} className="py-2.5 first:pt-0">
             <div className="flex items-center justify-between gap-3">
-              <span className="font-mono text-xs tabular-nums text-foreground">
+              <span className="text-xs tabular-nums text-foreground">
                 {formatTimestamp(frame.timestamp_sec)}
               </span>
               <span className="text-xs text-muted-foreground">
@@ -81,7 +81,7 @@ function DetailSection({
           <div key={query.id} className="rounded-lg border border-border/60 bg-muted/20 p-3">
             <div className="flex items-start justify-between gap-3">
               <p className="text-sm font-medium text-foreground">{query.question}</p>
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+              <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
                 {formatTimestamp(query.timestamp)} · {query.createdAt}
               </span>
             </div>
@@ -101,7 +101,7 @@ function DetailSection({
         {row.events.map((event) => (
           <div key={event.id} className="flex items-center justify-between gap-3 py-2 first:pt-0">
             <div className="flex min-w-0 items-center gap-2.5">
-              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              <span className="text-xs tabular-nums text-muted-foreground">
                 {formatTimestamp(event.timestamp_sec)}
               </span>
               <Badge variant="outline">{event.object_label}</Badge>
@@ -274,10 +274,10 @@ export function DashboardView() {
                       </span>
                     )}
                   </td>
-                  <td className="px-3 py-2.5 font-mono tabular-nums text-muted-foreground">{row.frames.length}</td>
-                  <td className="px-3 py-2.5 font-mono tabular-nums text-muted-foreground">{row.events.length}</td>
-                  <td className="px-3 py-2.5 font-mono tabular-nums text-muted-foreground">{row.alerts.length}</td>
-                  <td className="px-3 py-2.5 font-mono tabular-nums text-muted-foreground">{row.queries.length}</td>
+                  <td className="px-3 py-2.5 tabular-nums text-muted-foreground">{row.frames.length}</td>
+                  <td className="px-3 py-2.5 tabular-nums text-muted-foreground">{row.events.length}</td>
+                  <td className="px-3 py-2.5 tabular-nums text-muted-foreground">{row.alerts.length}</td>
+                  <td className="px-3 py-2.5 tabular-nums text-muted-foreground">{row.queries.length}</td>
                   <td className="px-3 py-2.5">
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
                       <Button

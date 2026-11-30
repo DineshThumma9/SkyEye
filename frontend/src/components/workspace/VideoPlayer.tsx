@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, ChevronDown, ChevronUp, Film, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -21,9 +21,15 @@ export function VideoPlayer() {
   const setVideoCollapsed = useAppStore((s) => s.setVideoCollapsed)
   const setPlaybackTime = useAppStore((s) => s.setPlaybackTime)
   const setVideoDuration = useAppStore((s) => s.setVideoDuration)
+  const seekRequest = useAppStore((s) => s.seekRequest)
   const clearVideo = useAppStore((s) => s.clearVideo)
   const [errorUrl, setErrorUrl] = useState<string | null>(null)
   const decodeError = Boolean(videoUrl && errorUrl === videoUrl)
+
+  useEffect(() => {
+    if (!seekRequest || !videoRef.current) return
+    videoRef.current.currentTime = seekRequest.time
+  }, [seekRequest])
 
   if (!videoUrl) return null
 
@@ -50,7 +56,7 @@ export function VideoPlayer() {
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+          <span className="text-xs tabular-nums text-muted-foreground">
             {formatTimestamp(currentTime)} / {formatTimestamp(duration)}
           </span>
 

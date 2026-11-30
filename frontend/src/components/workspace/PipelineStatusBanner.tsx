@@ -10,7 +10,6 @@ export function PipelineStatusBanner() {
   const isRunning = useAppStore((s) => s.isRunning)
   const status = useAppStore((s) => s.processingStatus)
   const error = useAppStore((s) => s.pipelineError)
-  const captions = useAppStore((s) => s.captions)
   const latestAlert = useAppStore((s) => s.latestAlert)
   const serverVideo = useAppStore((s) => s.serverVideo)
   const videoMeta = useAppStore((s) => s.videoMeta)
@@ -56,7 +55,6 @@ export function PipelineStatusBanner() {
 
   if (!isRunning || !status) return null
 
-  const latest = captions[captions.length - 1]
   const detail = [
     status.estimatedTotal > 0
       ? `Frame ${status.sampled}/${status.estimatedTotal}`
@@ -91,7 +89,7 @@ export function PipelineStatusBanner() {
           style={{ width: `${status.percent}%` }}
         />
       </div>
-      <p className="font-mono text-[11px] tabular-nums text-muted-foreground">{detail}</p>
+      <p className="text-[11px] tabular-nums text-muted-foreground">{detail}</p>
       {visibleAlert && (
         <div
           className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 ${
@@ -106,11 +104,6 @@ export function PipelineStatusBanner() {
             {visibleAlert.message}
           </span>
         </div>
-      )}
-      {latest && (
-        <p className="truncate text-xs text-muted-foreground" title={latest.caption}>
-          <span className="text-foreground">Latest:</span> {latest.caption}
-        </p>
       )}
     </div>
   )
