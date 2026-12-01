@@ -129,7 +129,7 @@ def caption_video(
     detect: bool = settings.default_detect,
     detect_model: str | None = None,
     detect_conf: float = settings.default_detect_conf,
-    batch_size: int = 16,
+    batch_size: int = 32,
     emit: Callable[[str, dict[str, Any]], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> list[dict]:
@@ -186,6 +186,37 @@ def caption_video(
 
     if telemetry_path is not None:
         telemetry_points = load_telemetry(resolve_path(telemetry_path, BACKEND_DIR))
+        if not telemetry_points:
+            _emit(
+                emit,
+                "status",
+                {
+                    "stage": "telemetry",
+                    "message": "Telemetry file is empty — frames will have no GPS/zone data",
+                    "detail": {"point_count": 0},
+                },
+            )
+        else:
+            min_ts = telemetry_points[0].timestamp_sec
+            max_ts = telemetry_points[-1].timestamp_sec
+            if max_ts < duration_sec - 2.0 or min_ts > 2.0:
+                _emit(
+                    emit,
+                    "status",
+                    {
+                        "stage": "telemetry",
+                        "message": (
+                            f"Telemetry covers {min_ts:.1f}s–{max_ts:.1f}s for a {duration_sec:.1f}s video; "
+                            "out-of-range frames will clamp to nearest point"
+                        ),
+                        "detail": {
+                            "point_count": len(telemetry_points),
+                            "min_ts": min_ts,
+                            "max_ts": max_ts,
+                            "duration_sec": round(duration_sec, 1),
+                        },
+                    },
+                )
     else:
         telemetry_points = generate_telemetry(
             duration_sec=duration_sec, step_sec=min(1.0, interval)

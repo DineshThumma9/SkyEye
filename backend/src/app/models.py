@@ -33,10 +33,11 @@ class CaptionJobRequest(BaseModel):
     detect: bool = settings.default_detect
     detect_model: str | None = None
     detect_conf: float = settings.default_detect_conf
+    telemetry_path: str | None = None
 
 
 class CaptionRequest(CaptionJobRequest):
-    telemetry_path: str | None = None
+    pass
 
 
 class IndexSearchRequest(BaseModel):

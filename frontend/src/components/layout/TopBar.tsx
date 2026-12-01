@@ -24,6 +24,7 @@ export function TopBar() {
   const startPipeline = useAppStore((s) => s.startPipeline)
   const serverVideo = useAppStore((s) => s.serverVideo)
   const isUploading = useAppStore((s) => s.isUploading)
+  const isUploadingTelemetry = useAppStore((s) => s.isUploadingTelemetry)
   const backendStatus = useAppStore((s) => s.backendStatus)
   const modelOptions = useAppStore((s) => s.modelOptions)
 
@@ -85,13 +86,15 @@ export function TopBar() {
         <Button
           size="sm"
           onClick={() => void startPipeline()}
-          disabled={isRunning || isUploading || !serverVideo}
+          disabled={isRunning || isUploading || isUploadingTelemetry || !serverVideo}
           title={
             serverVideo
               ? 'Run caption and embedding stream on the backend'
               : isUploading
                 ? 'Uploading video…'
-                : 'Load a video first'
+                : isUploadingTelemetry
+                  ? 'Uploading telemetry…'
+                  : 'Load a video first'
           }
           className="h-8 px-4"
         >

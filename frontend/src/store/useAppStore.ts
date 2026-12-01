@@ -10,6 +10,7 @@ import {
   fetchVideoBlob,
   startCaptionJob,
   subscribeToJob,
+  uploadTelemetry,
   uploadVideo,
   type FrameEvent,
   type ModelOptions,
@@ -26,6 +27,7 @@ import type {
   ResponseTab,
   SecurityAlert,
   SecurityEvent,
+  ServerTelemetry,
   SidebarView,
   ThemeMode,
   VideoMeta,
@@ -73,6 +75,8 @@ interface AppState {
   serverVideo: ServerVideo | null
   isUploading: boolean
   uploadProgress: number
+  serverTelemetry: ServerTelemetry | null
+  isUploadingTelemetry: boolean
   currentTime: number
   duration: number
   seekRequest: { time: number; seq: number } | null
@@ -110,6 +114,8 @@ interface AppState {
   toggleResponseCollapsed: () => void
   loadVideoFile: (file: File) => Promise<void>
   clearVideo: () => void
+  loadTelemetryFile: (file: File) => Promise<void>
+  clearTelemetry: () => void
   setPlaybackTime: (time: number) => void
   seekTo: (time: number) => void
   setVideoDuration: (duration: number) => void
@@ -187,6 +193,8 @@ export const useAppStore = create<AppState>()(
       serverVideo: null,
       isUploading: false,
       uploadProgress: 0,
+      serverTelemetry: null,
+      isUploadingTelemetry: false,
       currentTime: 0,
       duration: 0,
       seekRequest: null,
@@ -441,6 +449,52 @@ export const useAppStore = create<AppState>()(
         })
       },
 
+      loadTelemetryFile: async (file) => {
+        if (!/\.(json|jsonl)$/i.test(file.name)) {
+          get().showToast('Unsupported telemetry file — choose .json or .jsonl')
+          return
+        }
+        set({ isUploadingTelemetry: true })
+        try {
+          const uploaded = await uploadTelemetry(file)
+          set({
+            serverTelemetry: {
+              telemetryId: uploaded.telemetry_id,
+              telemetryPath: uploaded.telemetry_path,
+              filename: uploaded.filename,
+              size: uploaded.size,
+              pointCount: uploaded.point_count,
+              minTs: uploaded.min_ts,
+              maxTs: uploaded.max_ts,
+              hasZones: uploaded.has_zones,
+            },
+            isUploadingTelemetry: false,
+          })
+          const { duration, serverVideo } = get()
+          let note = ''
+          if (!serverVideo) {
+            note = ' — load a video to run'
+          } else if (duration > 0 && uploaded.max_ts < duration - 2) {
+            note = ` — shorter than ${duration.toFixed(0)}s video`
+          } else if (uploaded.min_ts > 2) {
+            note = ` — starts at ${uploaded.min_ts.toFixed(1)}s`
+          }
+          get().showToast(
+            `Telemetry uploaded: ${uploaded.filename} (${uploaded.point_count} pts, ${uploaded.min_ts.toFixed(1)}s–${uploaded.max_ts.toFixed(1)}s)${note}`,
+          )
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : 'Telemetry upload failed'
+          set({ isUploadingTelemetry: false })
+          get().showToast(message)
+        }
+      },
+
+      clearTelemetry: () => {
+        set({ serverTelemetry: null })
+        get().showToast('Telemetry cleared — will use simulated patrol telemetry')
+      },
+
       setPlaybackTime: (time) => set({ currentTime: time }),
 
       seekTo: (time) =>
@@ -526,8 +580,16 @@ export const useAppStore = create<AppState>()(
       },
 
       startPipeline: async () => {
-        const { serverVideo, models, isRunning, isUploading, backendDefaults } = get()
-        if (isRunning || isUploading || !serverVideo) return
+        const {
+          serverVideo,
+          serverTelemetry,
+          models,
+          isRunning,
+          isUploading,
+          isUploadingTelemetry,
+          backendDefaults,
+        } = get()
+        if (isRunning || isUploading || isUploadingTelemetry || !serverVideo) return
         closeJobStream()
         set({
           isRunning: true,
@@ -552,6 +614,7 @@ export const useAppStore = create<AppState>()(
         try {
           const job = await startCaptionJob({
             video_path: serverVideo.videoPath,
+            telemetry_path: serverTelemetry?.telemetryPath ?? null,
             backend: models.blip,
             interval: 1,
             max_frames: null,

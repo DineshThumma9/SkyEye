@@ -40,18 +40,34 @@ def load_telemetry(path: str | Path) -> list[TelemetryPoint]:
     else:
         items = [json.loads(line) for line in raw.splitlines() if line.strip()]
 
-    points = [
-        TelemetryPoint(
-            timestamp_sec=float(item["timestamp_sec"]),
-            lat=float(item["lat"]),
-            lon=float(item["lon"]),
-            altitude=float(item.get("altitude", 18.0)),
-            zone=str(item["zone"]) if item.get("zone") else None,
-            heading=float(item.get("heading", 0.0)),
-            speed_mps=float(item.get("speed_mps", 0.0)),
+    if not isinstance(items, list):
+        raise ValueError("telemetry JSON must be an array of objects or JSONL lines")
+
+    points: list[TelemetryPoint] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("each telemetry entry must be a JSON object")
+        ts = float(item["timestamp_sec"])
+        lat = float(item["lat"])
+        lon = float(item["lon"])
+        alt = float(item.get("altitude", 18.0))
+        heading = float(item.get("heading", 0.0))
+        speed = float(item.get("speed_mps", 0.0))
+        if not all(math.isfinite(v) for v in (ts, lat, lon, alt, heading, speed)):
+            raise ValueError("telemetry coordinates and timestamps must be finite numbers")
+        if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+            raise ValueError(f"telemetry coordinates out of range: lat={lat}, lon={lon}")
+        points.append(
+            TelemetryPoint(
+                timestamp_sec=ts,
+                lat=lat,
+                lon=lon,
+                altitude=alt,
+                zone=str(item["zone"]) if item.get("zone") else None,
+                heading=heading,
+                speed_mps=speed,
+            )
         )
-        for item in items
-    ]
     points.sort(key=lambda p: p.timestamp_sec)
     return points
 

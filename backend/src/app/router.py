@@ -43,6 +43,7 @@ from .models import (
     IndexSearchRequest,
 )
 from .service import caption_video
+from .telemetry import load_telemetry
 from .utils import resolve_path, safe_resolve
 from .vlm import ask_at, ask_image, ask_search
 
@@ -87,6 +88,20 @@ def models_endpoint() -> dict:
 
 UPLOADS_DIR = DATA_DIR / "uploads"
 VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi", ".mpg", ".mpeg"}
+TELEMETRY_SUFFIXES = {".json", ".jsonl"}
+
+
+def _unique_upload_path(filename: str | None, suffix: str) -> Path:
+    """Create a collision-free upload path inside UPLOADS_DIR."""
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    raw_stem = Path(filename or "upload").stem
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_stem).strip("._") or "upload"
+    destination = UPLOADS_DIR / f"{safe_stem}{suffix}"
+    counter = 1
+    while destination.exists():
+        destination = UPLOADS_DIR / f"{safe_stem}_{counter}{suffix}"
+        counter += 1
+    return destination
 
 
 @router.post("/videos/upload")
@@ -95,15 +110,8 @@ async def upload_video(file: UploadFile = File(...)) -> dict:
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in VIDEO_SUFFIXES:
         raise HTTPException(status_code=400, detail="unsupported video type")
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     video_id = uuid.uuid4().hex
-    raw_stem = Path(file.filename or "upload").stem
-    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_stem).strip("._") or "upload"
-    destination = UPLOADS_DIR / f"{safe_stem}{suffix}"
-    counter = 1
-    while destination.exists():
-        destination = UPLOADS_DIR / f"{safe_stem}_{counter}{suffix}"
-        counter += 1
+    destination = _unique_upload_path(file.filename, suffix)
     with destination.open("wb") as handle:
         while chunk := await file.read(1024 * 1024):
             handle.write(chunk)
@@ -112,6 +120,40 @@ async def upload_video(file: UploadFile = File(...)) -> dict:
         "video_path": str(destination.relative_to(BACKEND_DIR)),
         "filename": destination.name,
         "size": destination.stat().st_size,
+    }
+
+
+@router.post("/telemetry/upload")
+async def upload_telemetry(file: UploadFile = File(...)) -> dict:
+    """Validate and store a drone telemetry JSON/JSONL file for caption jobs."""
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in TELEMETRY_SUFFIXES:
+        raise HTTPException(
+            status_code=400,
+            detail="unsupported telemetry type (use .json or .jsonl)",
+        )
+    telemetry_id = uuid.uuid4().hex
+    destination = _unique_upload_path(file.filename, suffix)
+    with destination.open("wb") as handle:
+        while chunk := await file.read(1024 * 1024):
+            handle.write(chunk)
+    try:
+        points = load_telemetry(destination)
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError, UnicodeDecodeError) as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"invalid telemetry file: {exc}") from exc
+    if not points:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="telemetry file contains no points")
+    return {
+        "telemetry_id": telemetry_id,
+        "telemetry_path": str(destination.relative_to(BACKEND_DIR)),
+        "filename": destination.name,
+        "size": destination.stat().st_size,
+        "point_count": len(points),
+        "min_ts": round(points[0].timestamp_sec, 3),
+        "max_ts": round(points[-1].timestamp_sec, 3),
+        "has_zones": any(p.zone for p in points),
     }
 
 
@@ -139,6 +181,14 @@ def create_caption_job(req: CaptionJobRequest) -> dict:
         raise HTTPException(status_code=400, detail="video not found on server")
     params = req.model_dump()
     params["video_path"] = path
+    if req.telemetry_path:
+        try:
+            tel_path = safe_resolve(req.telemetry_path, BACKEND_DIR, DATA_DIR, DATASET_DIR)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not tel_path.is_file():
+            raise HTTPException(status_code=400, detail="telemetry file not found on server")
+        params["telemetry_path"] = tel_path
     try:
         job = manager.create(params)
     except JobConflict as exc:

@@ -71,6 +71,17 @@ export interface SecurityAlert {
   message: string
 }
 
+export interface ServerTelemetry {
+  telemetryId: string
+  telemetryPath: string
+  filename: string
+  size: number
+  pointCount: number
+  minTs: number
+  maxTs: number
+  hasZones: boolean
+}
+
 export interface IndexedFrame {
   id: number
   video: string

@@ -1,0 +1,14 @@
+{
+  "id": "ductdynamic/secdrone-model-cache",
+  "title": "secdrone model cache",
+  "code_file": "model_cache.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

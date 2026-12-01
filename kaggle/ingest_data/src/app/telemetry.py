@@ -1,0 +1,119 @@
+"""Drone telemetry loading, simulation, and timestamp pairing (FR-1)."""
+
+from __future__ import annotations
+
+import json
+import math
+from bisect import bisect_left
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+DEFAULT_ZONES = ("main_gate", "driveway", "garage", "perimeter")
+
+
+@dataclass(frozen=True)
+class TelemetryPoint:
+    timestamp_sec: float
+    lat: float
+    lon: float
+    altitude: float
+    zone: str
+    heading: float = 0.0
+    speed_mps: float = 0.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def load_telemetry(path: str | Path) -> list[TelemetryPoint]:
+    """Load telemetry points from a JSON array or JSONL file."""
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"telemetry file not found: {file_path}")
+
+    raw = file_path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return []
+
+    if raw.startswith("["):
+        items = json.loads(raw)
+    else:
+        items = [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+    points = [
+        TelemetryPoint(
+            timestamp_sec=float(item["timestamp_sec"]),
+            lat=float(item["lat"]),
+            lon=float(item["lon"]),
+            altitude=float(item.get("altitude", 18.0)),
+            zone=str(item.get("zone", "perimeter")),
+            heading=float(item.get("heading", 0.0)),
+            speed_mps=float(item.get("speed_mps", 0.0)),
+        )
+        for item in items
+    ]
+    points.sort(key=lambda p: p.timestamp_sec)
+    return points
+
+
+def generate_telemetry(
+    duration_sec: float,
+    step_sec: float = 1.0,
+    base_lat: float = 18.5204,
+    base_lon: float = 73.8567,
+    altitude: float = 18.0,
+    zones: tuple[str, ...] = DEFAULT_ZONES,
+) -> list[TelemetryPoint]:
+    """Generate deterministic simulated patrol telemetry for a property."""
+    if step_sec <= 0:
+        raise ValueError("step_sec must be > 0")
+
+    total = max(0.0, float(duration_sec))
+    count = max(1, int(math.floor(total / step_sec)) + 1)
+    points: list[TelemetryPoint] = []
+
+    for i in range(count):
+        ts = round(i * step_sec, 3)
+        angle = (i * 0.25) % (2 * math.pi)
+        zone = zones[(i // max(1, count // len(zones))) % len(zones)]
+        lat = round(base_lat + 0.00025 * math.sin(angle), 6)
+        lon = round(base_lon + 0.00025 * math.cos(angle), 6)
+        alt = round(altitude + 0.8 * math.sin(angle * 2), 2)
+        heading = round(math.degrees(angle) % 360.0, 1)
+        speed = round(2.5 + 0.5 * abs(math.cos(angle)), 2)
+        points.append(
+            TelemetryPoint(
+                timestamp_sec=ts,
+                lat=lat,
+                lon=lon,
+                altitude=alt,
+                zone=zone,
+                heading=heading,
+                speed_mps=speed,
+            )
+        )
+    return points
+
+
+def pair_telemetry(
+    timestamp_sec: float,
+    points: list[TelemetryPoint],
+) -> TelemetryPoint | None:
+    """Return the telemetry point nearest to `timestamp_sec`."""
+    if not points:
+        return None
+
+    times = [p.timestamp_sec for p in points]
+    idx = bisect_left(times, timestamp_sec)
+    if idx == 0:
+        return points[0]
+    if idx >= len(points):
+        return points[-1]
+
+    before = points[idx - 1]
+    after = points[idx]
+    if abs(timestamp_sec - before.timestamp_sec) <= abs(
+        after.timestamp_sec - timestamp_sec
+    ):
+        return before
+    return after

@@ -1,0 +1,17 @@
+{
+  "id": "ductdynamic/secdrone-compat-probe",
+  "title": "secdrone compat probe",
+  "code_file": "main.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": [
+    "ductdynamic/secdrone-embed-cache",
+    "ductdynamic/secdrone-model-cache"
+  ],
+  "model_sources": []
+}

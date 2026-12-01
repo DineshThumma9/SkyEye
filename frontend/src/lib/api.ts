@@ -32,6 +32,18 @@ const uploadResponseSchema = z.object({
 })
 export type UploadResponse = z.infer<typeof uploadResponseSchema>
 
+const telemetryUploadResponseSchema = z.object({
+  telemetry_id: z.string(),
+  telemetry_path: z.string(),
+  filename: z.string(),
+  size: z.number(),
+  point_count: z.number(),
+  min_ts: z.number(),
+  max_ts: z.number(),
+  has_zones: z.boolean(),
+})
+export type TelemetryUploadResponse = z.infer<typeof telemetryUploadResponseSchema>
+
 const jobResponseSchema = z.object({ job_id: z.string(), status: z.string() })
 
 const securityEventSchema: z.ZodType<SecurityEvent> = z.object({
@@ -286,8 +298,33 @@ export function uploadVideo(
   })
 }
 
+export async function uploadTelemetry(
+  file: File,
+  signal?: AbortSignal,
+): Promise<TelemetryUploadResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await fetch(`${API_BASE}/telemetry/upload`, {
+    method: 'POST',
+    body: form,
+    signal,
+  })
+  if (!response.ok) {
+    let detail = `Telemetry upload failed (${response.status})`
+    try {
+      const payload = (await response.json()) as { detail?: string }
+      if (payload.detail) detail = payload.detail
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new ApiError(detail, response.status)
+  }
+  return telemetryUploadResponseSchema.parse(await response.json())
+}
+
 export interface CaptionJobPayload {
   video_path: string
+  telemetry_path?: string | null
   backend: string
   interval: number
   max_frames: number | null

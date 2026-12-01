@@ -40,3 +40,7 @@ Thumbs.db
 *.swo
 backend/yolov8n.pt 
 docs/internal 
+demo_build/
+kaggle/ingest_data/videos/
+*.mp4 
+

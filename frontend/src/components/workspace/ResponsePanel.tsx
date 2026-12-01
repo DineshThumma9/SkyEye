@@ -7,7 +7,9 @@ import {
   ChevronUp,
   List,
   Loader2,
+  MapPin,
   MessageSquareText,
+  X,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -104,6 +106,11 @@ export function ResponsePanel() {
   const seekTo = useAppStore((s) => s.seekTo)
   const serverVideo = useAppStore((s) => s.serverVideo)
   const videoMeta = useAppStore((s) => s.videoMeta)
+  const serverTelemetry = useAppStore((s) => s.serverTelemetry)
+  const isUploadingTelemetry = useAppStore((s) => s.isUploadingTelemetry)
+  const loadTelemetryFile = useAppStore((s) => s.loadTelemetryFile)
+  const clearTelemetry = useAppStore((s) => s.clearTelemetry)
+  const telemetryInputRef = useRef<HTMLInputElement>(null)
   const responseScrollRef = useRef<HTMLDivElement>(null)
   const activeVideo =
     serverVideo?.videoPath?.split(/[\\/]/).pop() ??
@@ -200,6 +207,62 @@ export function ResponsePanel() {
                   />
                 </div>
               </div>
+            )}
+
+            <input
+              ref={telemetryInputRef}
+              type="file"
+              accept=".json,.jsonl,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void loadTelemetryFile(file)
+              }}
+            />
+
+            {serverTelemetry ? (
+              <div
+                className="flex h-8 items-center gap-1 rounded-md border border-border bg-background pl-2.5 pr-1 text-xs"
+                title={`${serverTelemetry.filename} (${serverTelemetry.pointCount} pts, ${serverTelemetry.minTs.toFixed(1)}s–${serverTelemetry.maxTs.toFixed(1)}s)`}
+              >
+                <button
+                  type="button"
+                  disabled={isRunning || isUploadingTelemetry}
+                  onClick={() => telemetryInputRef.current?.click()}
+                  className="flex items-center gap-1.5 text-foreground hover:text-foreground/80 disabled:opacity-50"
+                >
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                  <span className="max-w-[120px] truncate">{serverTelemetry.filename}</span>
+                  <span className="text-muted-foreground">({serverTelemetry.pointCount})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={clearTelemetry}
+                  aria-label="Clear telemetry"
+                  title="Remove telemetry (fall back to simulated)"
+                  className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+                >
+                  <X className="h-3 w-3" strokeWidth={1.5} />
+                </button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isRunning || isUploadingTelemetry}
+                onClick={() => telemetryInputRef.current?.click()}
+                title="Upload drone telemetry (.json or .jsonl)"
+              >
+                {isUploadingTelemetry ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
+                ) : (
+                  <MapPin className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.5} />
+                )}
+                {isUploadingTelemetry ? 'Telemetry…' : 'Telemetry'}
+              </Button>
             )}
 
             <CollapsibleTrigger asChild>

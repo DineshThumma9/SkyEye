@@ -268,6 +268,64 @@ class PipelineTests(unittest.TestCase):
                         self.assertEqual(f_resp.status_code, 200)
                         missing_resp = client.get("/videos/file", params={"name": "missing.mp4"})
                         self.assertEqual(missing_resp.status_code, 404)
+
+                        # Telemetry upload: valid JSONL, invalid extension, empty, out-of-range
+                        tel_ok = client.post(
+                            "/telemetry/upload",
+                            files={
+                                "file": (
+                                    "patrol.jsonl",
+                                    b'{"timestamp_sec": 0.0, "lat": 18.52, "lon": 73.85, "zone": "main_gate"}\n'
+                                    b'{"timestamp_sec": 2.5, "lat": 18.521, "lon": 73.851}\n',
+                                    "application/json",
+                                )
+                            },
+                        )
+                        self.assertEqual(tel_ok.status_code, 200)
+                        tel_body = tel_ok.json()
+                        self.assertEqual(tel_body["point_count"], 2)
+                        self.assertEqual(tel_body["min_ts"], 0.0)
+                        self.assertEqual(tel_body["max_ts"], 2.5)
+                        self.assertTrue(tel_body["has_zones"])
+
+                        tel_bad_ext = client.post(
+                            "/telemetry/upload",
+                            files={"file": ("notes.txt", b"hello", "text/plain")},
+                        )
+                        self.assertEqual(tel_bad_ext.status_code, 400)
+
+                        tel_empty = client.post(
+                            "/telemetry/upload",
+                            files={"file": ("empty.json", b"[]", "application/json")},
+                        )
+                        self.assertEqual(tel_empty.status_code, 400)
+
+                        tel_bad_coords = client.post(
+                            "/telemetry/upload",
+                            files={
+                                "file": (
+                                    "bad.json",
+                                    b'[{"timestamp_sec": 0.0, "lat": 200.0, "lon": 73.85}]',
+                                    "application/json",
+                                )
+                            },
+                        )
+                        self.assertEqual(tel_bad_coords.status_code, 400)
+
+                        # Failed uploads must not leave stale files behind
+                        uploaded_names = {p.name for p in (Path(upload_tmp) / "uploads").iterdir()}
+                        self.assertNotIn("empty.json", uploaded_names)
+                        self.assertNotIn("bad.json", uploaded_names)
+
+                        # Missing telemetry_path on /caption/jobs returns 400
+                        job_missing_tel = client.post(
+                            "/caption/jobs",
+                            json={
+                                "video_path": r1.json()["video_path"],
+                                "telemetry_path": "uploads/nonexistent.jsonl",
+                            },
+                        )
+                        self.assertEqual(job_missing_tel.status_code, 400)
         finally:
             index.close()
 
