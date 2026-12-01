@@ -1,9 +1,10 @@
 # Project docs
-docs/
 
 # Project data & media
 backend/dataset/
 backend/data/
+backend/models/
+*.pt
 
 # Environment & secrets
 .env
@@ -37,3 +38,5 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+backend/yolov8n.pt 
+docs/internal 
