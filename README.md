@@ -2,11 +2,6 @@
 
 SkyEye turns raw drone patrol footage into a searchable security record. It samples video, captions frames, detects people and vehicles, pairs GPS/altitude telemetry, evaluates deterministic alert rules, and indexes everything into a single SQLite file. A LangChain tool-calling analyst then answers questions over that index, escalating to a vision model only when the stored captions are not enough.
 
-Built for the **FlytBase AI Engineer assignment**.
-
-![SkyEye workspace](docs/artifacts/filled-ui.png)
-
----
 
 ## What it does
 
@@ -17,18 +12,7 @@ Built for the **FlytBase AI Engineer assignment**.
 - **Ask** — a 9-tool LangChain agent answers questions with citations back to video timestamps and can inspect a frame on demand.
 - **Operate** — React/Zustand workspace, Typer + Rich CLI (`skyeye`), FastAPI API, and Docker Compose deployment.
 
-### Demo materials
 
-| Artifact | Location |
-|---|---|
-| Workspace with tool trace | [`docs/artifacts/filled-ui.png`](docs/artifacts/filled-ui.png) |
-| Cross-video dashboard | [`docs/artifacts/dashboard.png`](docs/artifacts/dashboard.png) |
-| CLI interactive menu | [`docs/artifacts/cli.png`](docs/artifacts/cli.png) |
-| Light mode / empty states / model selector | [`docs/artifacts/`](docs/artifacts/) |
-| Recorded walkthrough | `skyeye_demo_raw.mp4` (65 MB, shipped with the submission bundle; not tracked in git) |
-| Technical report | [`docs/SkyEye_Report.pdf`](docs/SkyEye_Report.pdf) |
-
----
 
 ## Architecture
 
@@ -348,22 +332,10 @@ secdrone/
 ├── frontend/                       # React 19 + TypeScript + Vite workspace
 ├── docs/                           # architecture, testing, benchmarks, report
 ├── scripts/                        # model download, spatial demo, scalability
-├── kaggle/                         # optional Kaggle T4 batch-ingest kernels
 └── docker-compose.yml
 ```
 
 `backend/data/`, `backend/dataset/`, and `backend/models/` are gitignored. A fresh clone contains code only; add your own footage and weights.
-
----
-
-## Documentation
-
-- [Architecture](docs/ARCHITECTURE.md) — component boundaries and data flow
-- [Testing](docs/TESTING.md) — test matrix and verification notes
-- [Caption comparison](docs/CAPTION_COMPARISON.md) — model benchmark and trade-offs
-- [Events & alerts design](docs/events-alerts-design.md) — rule design notes
-- [Technical report](docs/SkyEye_Report.pdf) — assignment write-up
-- [Kaggle kernels](kaggle/README.md) — optional GPU batch ingestion
 
 ---
 
@@ -384,12 +356,6 @@ secdrone/
 - Alert thresholds are dataset-independent defaults, not tuned per site. Real deployments need per-property calibration.
 - Geospatial queries use a 2D radius; polygons, altitude constraints, and cross-camera tracking are not implemented.
 - Qwen2.5-VL/GGUF support is experimental. The tested local default is SmolVLM for `inspect_frame`.
-
----
-
-## AI-assisted development
-
-AI coding tools (OpenCode, Antigravity) were used for scaffolding, adapter boilerplate, test authoring, and review. Architecture, abstraction boundaries, dataset selection, alert semantics, UI layout, and the engineering trade-offs above were human-owned and verified against the running code and test suite.
 
 ---
 
