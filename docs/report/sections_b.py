@@ -119,10 +119,11 @@ def section_ingestion(doc) -> None:
             ["`motion_activity`", "Motion score at least 0.12 and person/vehicle present", "Low"],
             ["`after_hours`", "Local hour in [00:00, 05:00) and an object is present", "High"],
         ],
-        widths=[1.55, 4.0, 1.45],
+        widths=[1.8, 3.75, 1.45],
         number=4,
         caption="The six alert rules. Cooldowns are 10 s per `(video, rule, object key)`, so a persistent condition does not produce one alert per frame.",
         first_col_bold=True,
+        font_size=7.6,
     )
     S.body(
         doc,

@@ -12,7 +12,6 @@ def section_agent(doc) -> None:
         "05",
         "Agent design",
         "An analyst with nine narrow tools",
-        break_before=True,
     )
     S.lead(
         doc,
@@ -98,7 +97,7 @@ def section_agent(doc) -> None:
     )
     S.bullet(
         doc,
-        "**Call `inspect_frame` at most once per `(video, timestamp)`.** Do not rephrase and retry the same frame.",
+        "**Call inspect_frame at most once per video and timestamp.** Do not rephrase and retry the same frame.",
     )
     S.bullet(
         doc,

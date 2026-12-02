@@ -66,7 +66,8 @@ def letter_space(run, twips: int = 24) -> None:
 
 
 def preserve_space(run) -> None:
-    run._element.get_or_add_t().set(qn("xml:space"), "preserve")
+    for node in run._r.findall(qn("w:t")):
+        node.set(qn("xml:space"), "preserve")
 
 
 def shade_cell(cell, fill: str) -> None:
@@ -222,6 +223,8 @@ def h1(doc, number: str, kicker: str, title: str, break_before: bool = False):
     p.paragraph_format.keep_with_next = True
     if break_before:
         p.paragraph_format.page_break_before = True
+    if not break_before:
+        p.paragraph_format.space_before = Pt(10)
     run = p.add_run(f"{number}  /  {kicker.upper()}")
     run.bold = True
     run.font.size = Pt(7.0)
@@ -457,11 +460,17 @@ def table(
             p.paragraph_format.space_after = Pt(0)
             p.paragraph_format.line_spacing = 1.08
             p.alignment = aligns[c_index] if aligns else WD_ALIGN_PARAGRAPH.LEFT
-            run = p.add_run(text)
-            run.bold = first_col_bold and c_index == 0
-            run.font.size = Pt(font_size)
-            run.font.color.rgb = rgb(NAVY if (first_col_bold and c_index == 0) else SLATE)
-            set_run_font(run)
+            add_rich(
+                p,
+                text,
+                size=font_size,
+                color=NAVY if (first_col_bold and c_index == 0) else SLATE,
+                bold=first_col_bold and c_index == 0,
+            )
+    for row in table_obj.rows[:-1]:
+        for cell in row.cells:
+            for paragraph in cell.paragraphs:
+                paragraph.paragraph_format.keep_with_next = True
     spacer(doc, 4)
 
 

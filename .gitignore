@@ -23,6 +23,9 @@ venv/
 build/
 dist/
 *.egg-info/
+Noctalia (v5)
+
+￼
 
 # Frontend / Node
 node_modules/
@@ -43,4 +46,8 @@ docs/internal
 demo_build/
 kaggle/ingest_data/videos/
 *.mp4 
+kaggle/
+docs/report/*.py 
+scripts/kaggle
+docs/
 

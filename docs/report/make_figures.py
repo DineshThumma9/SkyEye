@@ -24,7 +24,7 @@ def crop(name: str, box: tuple[int, int, int, int], out_name: str) -> None:
 def main() -> None:
     crop("filled-ui.png", (0, 58, 1920, 1180), "workspace.png")
     crop("dashboard.png", (0, 58, 1920, 1180), "dashboard.png")
-    crop("cli.png", (0, 88, 1818, 1120), "cli.png")
+    crop("cli.png", (0, 90, 800, 380), "cli-menu.png")
 
 
 if __name__ == "__main__":
