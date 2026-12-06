@@ -28,6 +28,15 @@ const CAPABILITIES = [
   },
 ]
 
+const ALERT_RULES = [
+  { name: 'restricted_zone', desc: 'Entries inside geo-fenced zone polygons' },
+  { name: 'sustained_presence', desc: 'Dwell time exceeding frame threshold' },
+  { name: 'repeat_sighting', desc: 'Recurring detections across patrol passes' },
+  { name: 'person_vehicle_proximity', desc: 'Close contact between person and vehicle' },
+  { name: 'motion_activity', desc: 'Movement spikes above baseline score' },
+  { name: 'after_hours', desc: 'Activity outside permitted patrol hours' },
+]
+
 function SkyEyeMark() {
   return (
     <svg
@@ -153,7 +162,7 @@ export function LandingPage() {
           <WorkspaceGuide onEnterWorkspace={() => smoothNavigate('/workspace')} />
         </section>
 
-        {/* Open 4-Column Capabilities (No Heavy Card Boxes) */}
+        {/* Open 4-Column Capabilities */}
         <section className="border-t border-border py-14 sm:py-16">
           <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
             {CAPABILITIES.map(({ icon: Icon, title, body }) => (
@@ -163,6 +172,100 @@ export function LandingPage() {
                 <p className="text-xs leading-relaxed text-muted-foreground">{body}</p>
               </div>
             ))}
+          </div>
+        </section>
+
+        {/* Two-Stage Video RAG Split */}
+        <section className="border-t border-border py-14 sm:py-16">
+          <div className="max-w-xl">
+            <h2 className="text-2xl font-semibold tracking-tight text-foreground">
+              Two-stage Video RAG
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Heavy vision inference runs once during ingestion. Every question afterwards queries
+              your local index without re-scanning the video.
+            </p>
+          </div>
+
+          <div className="mt-8 grid gap-8 sm:grid-cols-2">
+            <div className="border-t border-border pt-5">
+              <div className="font-mono text-xs text-muted-foreground">Stage 01</div>
+              <h3 className="mt-1.5 text-base font-semibold text-foreground">Offline ingestion</h3>
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                Samples frames via interval or motion gate, runs Florence-2 captioning and aerial
+                YOLOv8 detection, evaluates alert rules, and writes frames, FTS5 tokens, R*Tree
+                coordinates, and embeddings into <code className="text-[11px]">index.db</code>.
+              </p>
+            </div>
+
+            <div className="border-t border-border pt-5">
+              <div className="font-mono text-xs text-muted-foreground">Stage 02</div>
+              <h3 className="mt-1.5 text-base font-semibold text-foreground">Online querying</h3>
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                A 9-tool LangChain agent combines FTS5 BM25, cosine similarity, Reciprocal Rank
+                Fusion, and spatial radius search—calling cached{' '}
+                <code className="text-[11px]">inspect_frame</code> VLM checks only when captions are
+                not enough.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* Alert Rules & Dashboard Split */}
+        <section className="border-t border-border py-14 sm:py-16">
+          <div className="grid gap-10 lg:grid-cols-12">
+            <div className="lg:col-span-7">
+              <h2 className="text-lg font-semibold tracking-tight text-foreground">
+                Deterministic alert rules
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                Evaluated automatically with per-rule cooldowns as frames are indexed.
+              </p>
+
+              <div className="mt-5 grid gap-x-8 gap-y-4 sm:grid-cols-2">
+                {ALERT_RULES.map((rule) => (
+                  <div key={rule.name} className="border-t border-border pt-3">
+                    <code className="font-mono text-xs font-medium text-foreground">
+                      {rule.name}
+                    </code>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {rule.desc}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6 lg:col-span-5">
+              <div>
+                <h2 className="text-lg font-semibold tracking-tight text-foreground">
+                  Review everything in Dashboard
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  Switch to Dashboard from the left sidebar anytime to browse every ingested video
+                  alongside its indexed captions, query logs, events, and alerts—with one-click
+                  video preview.
+                </p>
+              </div>
+
+              <div className="mt-6 flex flex-wrap gap-2.5">
+                <Button
+                  variant="outline"
+                  onClick={() => smoothNavigate('/dashboard')}
+                  className="gap-2"
+                >
+                  <LayoutDashboard className="h-4 w-4" strokeWidth={1.5} />
+                  Open Dashboard
+                </Button>
+                <Button
+                  onClick={() => smoothNavigate('/workspace')}
+                  className="gap-1.5"
+                >
+                  Open Workspace
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
           </div>
         </section>
 

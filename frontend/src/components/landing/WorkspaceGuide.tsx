@@ -1,9 +1,19 @@
 import { useState } from 'react'
-import { ArrowRight, CheckCircle2, FileJson, MessageSquare, Play, ShieldAlert, UploadCloud } from 'lucide-react'
+import {
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  FileJson,
+  MessageSquare,
+  Play,
+  Radar,
+  ShieldAlert,
+  UploadCloud,
+} from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface GuideStep {
-  id: string
+  id: 'upload' | 'models' | 'inspect' | 'ask'
   tab: string
   location: string
   headline: string
@@ -62,9 +72,33 @@ const STEPS: GuideStep[] = [
   },
 ]
 
+const SAMPLE_QUESTIONS = [
+  {
+    q: 'Did anyone approach a parked vehicle near the north gate?',
+    time: '00:42',
+    answer:
+      'Yes. At 00:42, one person walked toward a silver sedan parked beside the north perimeter gate, triggering a person_vehicle_proximity alert.',
+    tools: ['search_frames', 'get_alerts', 'seek'],
+  },
+  {
+    q: 'Any restricted zone entries during this flight?',
+    time: '00:51',
+    answer:
+      'One restricted_zone alert fired at 00:51 inside North Gate at 48m altitude (motion score 0.78).',
+    tools: ['get_alerts', 'get_timeline'],
+  },
+]
+
 export function WorkspaceGuide({ onEnterWorkspace }: { onEnterWorkspace: () => void }) {
-  const [activeId, setActiveId] = useState<string>('upload')
+  const [activeId, setActiveId] = useState<GuideStep['id']>('upload')
+  const [withTelemetry, setWithTelemetry] = useState(true)
+  const [inspectTab, setInspectTab] = useState<'stream' | 'alerts' | 'events'>('alerts')
+  const [seekPreview, setSeekPreview] = useState('00:42')
+  const [sampleIdx, setSampleIdx] = useState(0)
+  const [showTools, setShowTools] = useState(true)
+
   const step = STEPS.find((s) => s.id === activeId) ?? STEPS[0]
+  const sample = SAMPLE_QUESTIONS[sampleIdx]
 
   return (
     <div className="overflow-hidden rounded-2xl border border-border bg-card">
@@ -108,8 +142,14 @@ export function WorkspaceGuide({ onEnterWorkspace }: { onEnterWorkspace: () => v
 
           <ul className="mt-6 flex flex-col gap-2.5">
             {step.highlights.map((line) => (
-              <li key={line} className="flex items-start gap-2.5 text-xs leading-relaxed text-foreground/85">
-                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" strokeWidth={1.75} />
+              <li
+                key={line}
+                className="flex items-start gap-2.5 text-xs leading-relaxed text-foreground/85"
+              >
+                <CheckCircle2
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500"
+                  strokeWidth={1.75}
+                />
                 <span>{line}</span>
               </li>
             ))}
@@ -125,38 +165,49 @@ export function WorkspaceGuide({ onEnterWorkspace }: { onEnterWorkspace: () => v
           </button>
         </div>
 
-        {/* Right: Focused Visual for ONLY the Active Step */}
+        {/* Right: Focused Interactive Preview for the Active Step */}
         <div className="lg:col-span-6">
-          <div className="flex min-h-[240px] flex-col justify-center rounded-xl border border-border bg-background p-6">
+          <div className="flex min-h-[268px] flex-col justify-center rounded-xl border border-border bg-background p-6">
             {step.id === 'upload' && (
               <div className="flex flex-col gap-4">
-                <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border py-8 text-center">
+                <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border py-7 text-center">
                   <UploadCloud className="h-6 w-6 text-muted-foreground" strokeWidth={1.5} />
                   <div className="text-sm font-medium text-foreground">Drop drone video here</div>
                   <div className="text-xs text-muted-foreground">
-                    .mp4 · .mov · .mkv · .avi · .webm
+                    .mp4 · .mov · .mkv · .avi · .webm · .m4v
                   </div>
                 </div>
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-2.5 text-xs">
-                  <span className="inline-flex items-center gap-2 text-muted-foreground">
-                    <FileJson className="h-4 w-4 text-foreground" strokeWidth={1.5} />
-                    telemetry_north_gate.jsonl
+                <button
+                  type="button"
+                  onClick={() => setWithTelemetry((v) => !v)}
+                  className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-2.5 text-xs transition-colors hover:border-foreground/30 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 text-foreground">
+                    <FileJson className="h-4 w-4 text-muted-foreground" strokeWidth={1.5} />
+                    {withTelemetry ? 'telemetry_north_gate.jsonl attached' : 'No telemetry attached (optional)'}
                   </span>
-                  <span className="font-mono text-[11px] text-emerald-500">Synced</span>
-                </div>
+                  <span
+                    className={cn(
+                      'font-mono text-[11px]',
+                      withTelemetry ? 'text-emerald-500' : 'text-muted-foreground',
+                    )}
+                  >
+                    {withTelemetry ? '37.7749°N · 48m' : 'Click to preview'}
+                  </span>
+                </button>
               </div>
             )}
 
             {step.id === 'models' && (
-              <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-3.5">
                 <div className="grid grid-cols-2 gap-2.5 text-xs">
                   <div className="rounded-lg border border-border bg-card px-3 py-2.5">
                     <div className="text-[11px] text-muted-foreground">Caption</div>
-                    <div className="mt-0.5 font-medium text-foreground">Florence-2</div>
+                    <div className="mt-0.5 font-medium text-foreground">Florence-2 (default)</div>
                   </div>
                   <div className="rounded-lg border border-border bg-card px-3 py-2.5">
-                    <div className="text-[11px] text-muted-foreground">VLM</div>
-                    <div className="mt-0.5 font-medium text-foreground">Qwen2.5-VL</div>
+                    <div className="text-[11px] text-muted-foreground">VLM (on-demand)</div>
+                    <div className="mt-0.5 font-medium text-foreground">Qwen2.5-VL / Gemini</div>
                   </div>
                   <div className="rounded-lg border border-border bg-card px-3 py-2.5">
                     <div className="text-[11px] text-muted-foreground">Embedder</div>
@@ -167,74 +218,169 @@ export function WorkspaceGuide({ onEnterWorkspace }: { onEnterWorkspace: () => v
                     <div className="mt-0.5 font-medium text-foreground">Groq / Ollama</div>
                   </div>
                 </div>
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-2.5 text-xs">
-                  <span className="inline-flex items-center gap-2 text-muted-foreground">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                    Backend online
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground">
-                    <Play className="h-3 w-3" />
-                    Run
-                  </span>
+                <div className="rounded-lg border border-border bg-card px-4 py-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-2 text-muted-foreground">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                      Indexing 18 / 24 sampled frames
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground">
+                      <Play className="h-2.5 w-2.5" />
+                      Run
+                    </span>
+                  </div>
+                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                    <div className="h-full w-3/4 rounded-full bg-foreground/75" />
+                  </div>
                 </div>
               </div>
             )}
 
             {step.id === 'inspect' && (
               <div className="flex flex-col gap-3 text-xs">
-                <div className="flex items-center gap-4 border-b border-border pb-2.5 text-muted-foreground">
-                  <span>Response</span>
-                  <span>Stream</span>
-                  <span className="font-medium text-foreground">Alerts (2)</span>
-                  <span>Events (6)</span>
+                <div className="flex items-center justify-between border-b border-border pb-2.5">
+                  <div className="flex items-center gap-3">
+                    {(['stream', 'alerts', 'events'] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setInspectTab(t)}
+                        className={cn(
+                          'capitalize transition-colors cursor-pointer',
+                          inspectTab === t
+                            ? 'font-medium text-foreground'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                    Player @ {seekPreview}
+                  </span>
                 </div>
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3.5 py-3">
-                  <div className="flex items-center gap-2.5">
-                    <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" strokeWidth={1.5} />
-                    <div>
-                      <div className="font-medium text-foreground">person_vehicle_proximity</div>
-                      <div className="text-[11px] text-muted-foreground">
-                        Person approached silver sedan · North Gate
+
+                {inspectTab === 'alerts' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSeekPreview('00:42')}
+                      className="flex items-center justify-between rounded-lg border border-border bg-card px-3.5 py-3 text-left transition-colors hover:border-foreground/30 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" strokeWidth={1.5} />
+                        <div>
+                          <div className="font-medium text-foreground">person_vehicle_proximity</div>
+                          <div className="text-[11px] text-muted-foreground">
+                            Person approached silver sedan · North Gate
+                          </div>
+                        </div>
+                      </div>
+                      <span className="rounded bg-secondary px-2 py-1 font-mono text-[11px] tabular-nums text-foreground">
+                        00:42
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSeekPreview('00:51')}
+                      className="flex items-center justify-between rounded-lg border border-border bg-card px-3.5 py-3 text-left transition-colors hover:border-foreground/30 cursor-pointer"
+                    >
+                      <div>
+                        <div className="font-medium text-foreground">restricted_zone</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Perimeter entry detected · 48m AGL
+                        </div>
+                      </div>
+                      <span className="rounded bg-secondary px-2 py-1 font-mono text-[11px] tabular-nums text-foreground">
+                        00:51
+                      </span>
+                    </button>
+                  </>
+                )}
+
+                {inspectTab === 'stream' && (
+                  <button
+                    type="button"
+                    onClick={() => setSeekPreview('00:18')}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3.5 text-left transition-colors hover:border-foreground/30 cursor-pointer"
+                  >
+                    <p className="leading-relaxed text-foreground">
+                      “Aerial view of a silver sedan parked near the north chain-link gate.”
+                    </p>
+                    <span className="shrink-0 rounded bg-secondary px-2 py-1 font-mono text-[11px] tabular-nums text-foreground">
+                      00:18
+                    </span>
+                  </button>
+                )}
+
+                {inspectTab === 'events' && (
+                  <button
+                    type="button"
+                    onClick={() => setSeekPreview('00:24')}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3.5 text-left transition-colors hover:border-foreground/30 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Radar className="h-4 w-4 text-muted-foreground" strokeWidth={1.5} />
+                      <div>
+                        <div className="font-medium text-foreground">person ×1 · car ×1</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Motion score 0.74 · North Gate
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <span className="rounded bg-secondary px-2 py-1 font-mono text-[11px] tabular-nums text-foreground">
-                    00:42
-                  </span>
-                </div>
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3.5 py-3">
-                  <div>
-                    <div className="font-medium text-foreground">restricted_zone</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      Perimeter entry detected · 48m AGL
-                    </div>
-                  </div>
-                  <span className="rounded bg-secondary px-2 py-1 font-mono text-[11px] tabular-nums text-foreground">
-                    00:51
-                  </span>
-                </div>
+                    <span className="shrink-0 rounded bg-secondary px-2 py-1 font-mono text-[11px] tabular-nums text-foreground">
+                      00:24
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 
             {step.id === 'ask' && (
               <div className="flex flex-col gap-3 text-xs">
-                <div className="rounded-lg border border-border bg-card px-3.5 py-3">
-                  <div className="text-[11px] text-muted-foreground">Question</div>
-                  <div className="mt-1 font-medium text-foreground">
-                    “Did anyone approach a parked vehicle near the north gate?”
-                  </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {SAMPLE_QUESTIONS.map((item, idx) => (
+                    <button
+                      key={item.q}
+                      type="button"
+                      onClick={() => setSampleIdx(idx)}
+                      className={cn(
+                        'rounded-md border px-2.5 py-1 text-[11px] transition-colors cursor-pointer',
+                        idx === sampleIdx
+                          ? 'border-foreground bg-primary text-primary-foreground'
+                          : 'border-border bg-card text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      Prompt {idx + 1}
+                    </button>
+                  ))}
                 </div>
+
+                <div className="rounded-lg border border-border bg-card px-3.5 py-2.5 font-medium text-foreground">
+                  “{sample.q}”
+                </div>
+
                 <div className="rounded-lg border border-border bg-card px-3.5 py-3 leading-relaxed text-muted-foreground">
-                  <span className="text-foreground">Yes.</span> At{' '}
-                  <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-foreground">
-                    00:42
+                  <span className="text-foreground">{sample.answer}</span>{' '}
+                  <span className="ml-1 inline-block rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+                    {sample.time}
                   </span>
-                  , one person walked toward a silver sedan at the north gate.
                 </div>
-                <div className="flex items-center gap-2 px-1 text-[11px] text-muted-foreground">
-                  <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  <span>Tools used: search_frames → get_alerts</span>
-                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTools((v) => !v)}
+                  className="flex items-center justify-between px-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    {showTools ? `Tools: ${sample.tools.join(' → ')}` : 'Show tool steps'}
+                  </span>
+                  <ChevronDown
+                    className={cn('h-3.5 w-3.5 transition-transform', showTools && 'rotate-180')}
+                  />
+                </button>
               </div>
             )}
           </div>
