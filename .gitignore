@@ -51,3 +51,4 @@ docs/report/*.py
 scripts/kaggle
 docs/
 
+.playwright-mcp/

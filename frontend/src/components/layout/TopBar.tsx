@@ -1,4 +1,5 @@
 import { Loader2, Moon, Play, Sun } from 'lucide-react'
+import { useLocation } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -8,6 +9,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { MODEL_OPTIONS } from '@/data/mockPipeline'
+import { useSmoothNavigate } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import type { ModelOptions } from '@/lib/api'
 import { useAppStore } from '@/store/useAppStore'
@@ -16,6 +18,8 @@ import type { ModelSlot } from '@/types/workspace'
 const MODEL_SLOTS: ModelSlot[] = ['blip', 'vlm', 'embedder', 'llm']
 
 export function TopBar() {
+  const { pathname } = useLocation()
+  const smoothNavigate = useSmoothNavigate()
   const models = useAppStore((s) => s.models)
   const setModel = useAppStore((s) => s.setModel)
   const theme = useAppStore((s) => s.theme)
@@ -27,13 +31,21 @@ export function TopBar() {
   const isUploadingTelemetry = useAppStore((s) => s.isUploadingTelemetry)
   const backendStatus = useAppStore((s) => s.backendStatus)
   const modelOptions = useAppStore((s) => s.modelOptions)
+  const viewLabel = pathname === '/dashboard' ? 'Dashboard' : 'Workspace'
 
   return (
     <header className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-4 py-2">
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span className="font-medium text-foreground">SkyEye</span>
+        <button
+          type="button"
+          onClick={() => smoothNavigate('/')}
+          title="Back to SkyEye Overview"
+          className="font-medium text-foreground transition-opacity hover:opacity-75 cursor-pointer"
+        >
+          SkyEye
+        </button>
         <span>/</span>
-        <span>Workspace</span>
+        <span>{viewLabel}</span>
       </div>
 
       {/* 4 model selectors grouped right next to Run, matching the Figma layout */}
